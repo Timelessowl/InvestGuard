@@ -79,6 +79,18 @@ class RiskReport(BaseModel):
     source: str = 'Контур.Фокус'
 
 
+class WatchlistMark(BaseModel):
+    """The card's company is on the ministry list of important organisations; never stored in the card payload."""
+    name: str
+    section: str | None = None
+    match: Literal['inn', 'name']
+
+
+class CandidateView(Candidate):
+    """Card as the API shows it: the stored payload plus marks computed on read."""
+    watchlist: WatchlistMark | None = None
+
+
 class NewSignal(BaseModel):
     model_config = ConfigDict(extra='forbid')
     company: Annotated[str, StringConstraints(strip_whitespace=True, min_length=2, max_length=160)]
@@ -251,6 +263,8 @@ class EventOut(BaseModel):
     processingStatus: ProcessingStatus
     processingReason: str | None
     candidates: list[EventLink]
+    # INN of the event is on the ministry list of important organisations.
+    watchlist: bool = False
 
 
 class EventCandidateLink(EventLink):
@@ -358,8 +372,87 @@ class PilotAnalytics(BaseModel):
     sourceSignals: int
 
 
+class WatchlistCard(BaseModel):
+    id: str
+    company: str
+    status: str
+    match: Literal['inn', 'name']
+
+
+class WatchlistSignal(BaseModel):
+    id: int
+    type: str
+    typeTitle: str
+    title: str
+    municipality: str | None
+    eventDate: str | None
+
+
+class WatchlistEvent(WatchlistSignal):
+    sourceId: str
+
+
+class WatchlistOrg(BaseModel):
+    inn: str
+    name: str
+    section: str | None
+    listNo: str | None
+    activeVacancies: int = 0
+    signals: list[WatchlistSignal] = Field(default_factory=list)
+    events90d: int = 0
+    recentEvents: list[WatchlistEvent] = Field(default_factory=list)
+    cards: list[WatchlistCard] = Field(default_factory=list)
+    lastEventDate: str | None = None
+
+
+class WatchlistSummary(BaseModel):
+    total: int = 0
+    withVacancies: int = 0
+    withSignals: int = 0
+    withEvents: int = 0
+    withCards: int = 0
+
+
+class WatchlistImportInfo(BaseModel):
+    importedAt: str
+    source: Literal['file', 'upload', 'clear']
+    rowsTotal: int
+    rowsAccepted: int
+    rowsRejected: int
+
+
+class WatchlistOverview(BaseModel):
+    items: list[WatchlistOrg]
+    summary: WatchlistSummary
+    sections: list[str]
+    eventDays: int
+    lastImport: WatchlistImportInfo | None = None
+
+
+class RejectedRow(BaseModel):
+    line: int
+    reason: str
+
+
+class WatchlistImportReport(BaseModel):
+    rowsTotal: int
+    rowsAccepted: int
+    rowsRejected: int
+    # Line numbers and reasons only, never cell values; capped, rowsRejected holds the full count.
+    rejected: list[RejectedRow]
+    sections: int
+    previous: int
+    encoding: str
+    delimiter: str
+    importedAt: str
+
+
+class WatchlistCleared(BaseModel):
+    removed: int
+
+
 class State(BaseModel):
-    candidates: list[Candidate]
+    candidates: list[CandidateView]
     sources: list[DataSource]
     pilotAnalytics: PilotAnalytics
     pipeline: PipelineStats
@@ -372,3 +465,4 @@ class ExportResult(BaseModel):
 
 
 Candidate.model_rebuild()
+CandidateView.model_rebuild()
