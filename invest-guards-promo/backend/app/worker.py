@@ -10,12 +10,14 @@ from .net import http_client
 from .pipeline import process_pending
 from .sources.runner import due_sources, mark_stale_runs, sync_source
 from .vacancies import VACANCY_KINDS, jobs
+from .watchlist import sync_file
 
 log = logging.getLogger(__name__)
 
 
 def tick(sessions, llm, http, batch, focus=None):
-    """Collect due sources, then AI processing of documents, then rule-based linking of events."""
+    """Important organisations file, then due sources, AI processing of documents and rule-based linking of events."""
+    sync_file(sessions)
     kinds = tuple(k.strip() for k in os.environ.get('SOURCE_KINDS', 'rss').split(',') if k.strip())
     with sessions() as db:
         due = due_sources(db, kinds)
