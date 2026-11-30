@@ -4,3 +4,9 @@ __pycache__/
 *.pyc
 .env
 .env.*
+# Confidential customer lists never go into an image
+**/private/
+**/*[Ww]atchlist*.csv
+**/*[Ww]atchlist*.tsv
+**/*[Ww]atchlist*.xls*
+**/*[Пп]еречень*
