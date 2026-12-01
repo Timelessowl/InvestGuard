@@ -14,6 +14,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from sqlalchemy import delete, func, insert, select, text
+from sqlalchemy.exc import SQLAlchemyError
 
 from .common import TZ
 from .database import ROOT, CandidateRecord, EventRecord, EventTypeRecord, WatchlistImportRecord, WatchlistOrgRecord
@@ -38,10 +39,17 @@ LEGAL_FORMS = (
     'федеральное государственное унитарное предприятие', 'государственное унитарное предприятие',
     'муниципальное унитарное предприятие', 'индивидуальный предприниматель', 'производственный кооператив',
     'ооо', 'пао', 'нао', 'оао', 'зао', 'ао', 'фгуп', 'гуп', 'муп', 'ип', 'пк', 'тоо')
-LEGAL_RE = re.compile(r'(?<!\w)(' + '|'.join(re.escape(f) for f in LEGAL_FORMS) + r')(?!\w)')
+LEGAL = '(?:' + '|'.join(re.escape(f) for f in LEGAL_FORMS) + ')'
+LEGAL_RE = re.compile(r'(?<!\w)' + LEGAL + r'(?!\w)')
+LEADING_LEGAL_RE = re.compile(r'^(?:' + LEGAL + r'(?: |$))+')
+TRAILING_LEGAL_RE = re.compile(r'(?:(?:^| )' + LEGAL + r')+$')
+# Brackets that start with a legal form name the parent company: «АО «Х» (ПАО «Y»)», also unclosed.
+PARENT_RE = re.compile(r'\(\s*' + LEGAL + r'(?!\w)[^()]*(?:\)|$)')
 BRANCH_RE = re.compile(r'(?<!\w)филиал\w*')
-OWN_NAME_RE = re.compile(r'\s*[«"“„]\s*(.+?)\s*[»"”“]')
+# «» and „ always open; straight and English quotes open at the start of a word and close after it.
+OPENING_QUOTES, CLOSING_QUOTES, EITHER_QUOTES = '«„', '»', '"“”'
 INVISIBLE_RE = re.compile(r'[\u200b\u200c\u200d\u2060\ufeff]')
+LIST_NO_RE = re.compile(r'[0-9]+')  # ASCII digits: «5¹» and «①» pass str.isdigit(), but not int()
 
 
 class WatchlistError(ValueError):
@@ -90,9 +98,12 @@ def decode(data):
         raise WatchlistError('Это файл Excel, а не CSV: сохраните его как «CSV (разделитель — точка с запятой)».')
     if data.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
         try:
-            return data.decode('utf-16'), 'utf-16'
+            content = data.decode('utf-16')
         except UnicodeDecodeError:
             raise WatchlistError('Файл не читается как UTF-16: сохраните его как CSV в UTF-8.') from None
+        if '\x00' in content:  # PostgreSQL text cannot hold NUL
+            raise WatchlistError('Файл не похож на текстовый CSV.')
+        return content, 'utf-16'
     if b'\x00' in data:
         raise WatchlistError('Файл не похож на текстовый CSV.')
     try:
@@ -152,6 +163,9 @@ def cell(cells, position, limit=500):
 
 def inn_value(raw):
     """INN from a cell as Excel may have saved it; RowError with a reason otherwise. The value never goes to the reason."""
+    # Before spaces go: two INNs split by a space or a line break would otherwise merge into one long number.
+    if len(re.findall(r'(?<![0-9])[0-9]{10,12}(?![0-9])', raw)) > 1:
+        raise RowError('несколько ИНН в одной ячейке: разнесите их по отдельным строкам')
     value = raw.strip().lstrip("'").replace(' ', '')
     if not value:
         raise RowError('нет ИНН')
@@ -160,8 +174,6 @@ def inn_value(raw):
     if re.fullmatch(r'[0-9]+([.,][0-9]+)?[eE]\+?[0-9]+', value):
         raise RowError('ИНН в экспоненциальной записи: сохраните колонку ИНН в Excel как текст')
     if not re.fullmatch(r'[0-9]+', value):
-        if len(re.findall(r'[0-9]{10,12}', value)) > 1:
-            raise RowError('несколько ИНН в одной ячейке: разнесите их по отдельным строкам')
         raise RowError('ИНН должен состоять только из цифр')
     if len(value) not in (10, 12):
         raise RowError('ИНН должен состоять из 10 или 12 цифр (если Excel убрал ведущий ноль, сохраните колонку как текст)')
@@ -175,7 +187,8 @@ def inn_value(raw):
 def parse(data):
     """Parsed list from CSV bytes. Rows are matched by header names, not positions. Empty rows and caption rows
     (a single text cell) are skipped; a caption sets the section of the rows below it. A row without a section or
-    a name continues the previous row (merged cells in Excel). A repeated INN keeps its first row."""
+    a name continues the previous row (merged cells in Excel). A repeated INN keeps its first row. Line numbers are
+    Excel row numbers: records are counted, so a line break inside a cell does not shift them."""
     content, encoding = decode(data)
     delimiter, header_index, columns = find_header(content)
     if columns.name is None:
@@ -187,7 +200,7 @@ def parse(data):
         for index, row in enumerate(reader):
             if index <= header_index:
                 continue
-            line = reader.line_num
+            line = index + 1
             cells = [clean(value) for value in row]
             raw_inn, name, number = (cell(cells, columns.inn), cell(cells, columns.name), cell(cells, columns.number, 20))
             if not raw_inn and not name:
@@ -220,34 +233,65 @@ def parse(data):
     return result
 
 
-def drop_parentheses(value):
-    """Text in brackets, usually the parent company: «АО «Х» (ПАО «Y»)»."""
+def drop_parent(value):
+    """Brackets that start with a legal form, the parent company: «АО «Х» (ПАО «Y»)». Other brackets stay, since
+    «МУП «Водоканал» (г. Тестовск)» and «МУП «Водоканал» (г. Примерный)» are different organisations."""
     while True:
-        shorter = re.sub(r'\([^()]*\)', ' ', value)
+        shorter = PARENT_RE.sub(' ', value)
         if shorter == value:
-            return re.sub(r'\([^)]*$', ' ', value)
+            return value
         value = shorter
 
 
+def quoted_pieces(value):
+    """[(text, in quotes)]: the firm name in quotes and the text around it; «» and „“ may nest."""
+    pieces, current, depth, opened = [], '', 0, False
+    for position, char in enumerate(value):
+        before = value[position - 1] if position else ' '
+        if char in OPENING_QUOTES or (char in EITHER_QUOTES and (before.isspace() or before == '(' or opened)):
+            opening = True
+        elif char in CLOSING_QUOTES or char in EITHER_QUOTES:
+            opening = False
+        else:
+            current += char
+            opened = False
+            continue
+        pieces.append((current, depth > 0))
+        current, opened = '', opening
+        depth = depth + 1 if opening else max(depth - 1, 0)
+    pieces.append((current, depth > 0))
+    return pieces
+
+
+def words(value):
+    return ' '.join(re.sub(r'[\W_]+', ' ', value).split())
+
+
+def plain_key(value):
+    """Legal forms go outside quotes only, so «ООО «ПК Тест»» keeps «пк»; a name without quotes loses them at its edges."""
+    pieces = quoted_pieces(value)
+    if any(quoted for _, quoted in pieces):
+        return words(' '.join(text if quoted else LEGAL_RE.sub(' ', text) for text, quoted in pieces))
+    return TRAILING_LEGAL_RE.sub('', LEADING_LEGAL_RE.sub('', words(value))).strip()
+
+
 def name_key(name):
-    """Normalised company name for exact matching: case, ё, Latin look-alike letters, quotes, legal forms, text in
-    brackets and extra spaces do not matter. A branch is keyed by its own quoted name («Филиал «Z» АО «W»» → z),
-    otherwise by its parent («Свердловский филиал ПАО «W»» → w). No fuzzy matching: equal keys or nothing."""
+    """Normalised company name for exact matching: case, ё, Latin look-alike letters, quotes, legal forms outside
+    quotes, the parent company in brackets and extra spaces do not matter. A branch with its own name is keyed by that
+    name together with its parent («Филиал «Z» АО «W»» → филиал z w), so it never matches a company called «Z»;
+    a branch without its own name is keyed by its parent («Свердловский филиал ПАО «W»» → w). No fuzzy matching:
+    equal keys or nothing."""
     value = INVISIBLE_RE.sub('', name or '').lower().replace('ё', 'е').translate(LOOKALIKES).replace('\xa0', ' ')
-    value = drop_parentheses(value)
+    value = drop_parent(value)
     branch = BRANCH_RE.search(value)
     if branch:
         rest = value[branch.end():]
-        own = OWN_NAME_RE.match(rest)
-        if own:
-            value = own.group(1)
-        else:
-            parent = LEGAL_RE.search(rest)
-            value = rest[parent.start():] if parent else rest
-    value = re.sub(r'[«»"\'“”„‘’`]', ' ', value)
-    value = LEGAL_RE.sub(' ', value)
-    value = re.sub(r'[\W_]+', ' ', value)
-    return ' '.join(value.split())[:500]
+        if re.match(r'\s*[' + OPENING_QUOTES + EITHER_QUOTES + ']', rest):
+            own = plain_key(rest)
+            return f'филиал {own}'[:500] if own else ''
+        parent = LEGAL_RE.search(rest)
+        value = rest[parent.start():] if parent else rest
+    return plain_key(value)[:500]
 
 
 def lock(db):
@@ -273,6 +317,7 @@ def import_csv(db, data, source='upload', parsed=None):
     record = journal(db, source, parsed.total, len(parsed.orgs), len(parsed.rejected), digest(data))
     db.commit()
     return {'rowsTotal': parsed.total, 'rowsAccepted': len(parsed.orgs), 'rowsRejected': len(parsed.rejected),
+            'organisations': len({organisation(o) for o in parsed.orgs}),
             'rejected': [{'line': line, 'reason': reason} for line, reason in parsed.rejected[:MAX_REJECTED]],
             'sections': len({o.section for o in parsed.orgs if o.section}), 'previous': previous, 'encoding': parsed.encoding,
             'delimiter': parsed.delimiter, 'importedAt': record.imported_at.isoformat()}
@@ -350,8 +395,17 @@ def sync_file(sessions, path=None):
         return None
 
 
+def organisation(row):
+    """Who a list row belongs to: one number in a section may cover several INNs of one organisation; a row without
+    a number is an organisation of its own name."""
+    if row.list_no:
+        return ('no', row.section or '', row.list_no)
+    return ('name', row.section or '', ' '.join(row.name.lower().split()))
+
+
 def index(db):
-    """(by INN, by name key) over the list; a key shared by several INNs points to the first of them."""
+    """(by INN, by name key) over the list in list order. A name key shared by different organisations matches
+    nothing: the name alone cannot tell which of them a card is about."""
     rows = db.execute(select(WatchlistOrgRecord.inn, WatchlistOrgRecord.name, WatchlistOrgRecord.section, WatchlistOrgRecord.list_no,
                              WatchlistOrgRecord.name_key)).all()
     rows.sort(key=order)
@@ -360,17 +414,17 @@ def index(db):
         by_inn[row.inn] = row
         if row.name_key:
             by_key.setdefault(row.name_key, []).append(row)
-    return by_inn, by_key
+    return by_inn, {key: group for key, group in by_key.items() if len({organisation(row) for row in group}) == 1}
 
 
 def order(row):
-    number = row.list_no or ''
-    return (int(number) if number.isdigit() else 10 ** 9, number, row.name.lower(), row.inn)
+    number = LIST_NO_RE.match(row.list_no or '')
+    return (int(number.group()) if number else 10 ** 9, row.list_no or '', row.name.lower(), row.inn)
 
 
 def match(inn, company, by_inn, by_key):
     """(orgs, 'inn' | 'name'): by the card's INN; by name only for cards without an INN, since a different INN means
-    a different legal entity with the same name."""
+    a different legal entity with the same name. Several orgs by name are INNs of one organisation."""
     if inn:
         return ([by_inn[inn]], 'inn') if inn in by_inn else ([], None)
     orgs = by_key.get(name_key(company)) if company else None
@@ -378,14 +432,18 @@ def match(inn, company, by_inn, by_key):
 
 
 def annotate(db, payloads):
-    """Cards for the API with the optional `watchlist` mark; the stored payload is not touched."""
-    by_inn, by_key = index(db)
-    result = []
-    for payload in payloads:
-        orgs, kind = match(payload.get('inn'), payload.get('company'), by_inn, by_key) if by_inn else ([], None)
-        mark = {'name': orgs[0].name, 'section': orgs[0].section, 'match': kind} if orgs else None
-        result.append({**payload, 'watchlist': mark})
-    return result
+    """Cards for the API with the optional `watchlist` mark; the stored payload is not touched. A broken list costs
+    the marks, not the cards: the queue keeps working."""
+    try:
+        by_inn, by_key = index(db)
+        found = [match(p.get('inn'), p.get('company'), by_inn, by_key) if by_inn else ([], None) for p in payloads]
+    except SQLAlchemyError:
+        raise
+    except Exception as error:  # noqa: BLE001 - type only: a message or a traceback may carry list values
+        log.warning('Watchlist marks skipped: %s', type(error).__name__)
+        found = [([], None)] * len(payloads)
+    return [{**payload, 'watchlist': {'name': orgs[0].name, 'section': orgs[0].section, 'match': kind} if orgs else None}
+            for payload, (orgs, kind) in zip(payloads, found)]
 
 
 def listed_inns(db, inns):
@@ -439,15 +497,18 @@ def overview(db):
             for org in orgs:
                 cards.setdefault(org.inn, []).append({'id': f'INV-{number:04d}', 'company': company or '', 'status': status or 'new',
                                                       'match': kind})
-    items = []
+    items, ids = [], {}
     for org in by_inn.values():
-        items.append({'inn': org.inn, 'name': org.name, 'section': org.section, 'listNo': org.list_no,
-                      'activeVacancies': vacancies.get(org.inn, 0), 'signals': signals.get(org.inn, []),
+        items.append({'inn': org.inn, 'orgId': ids.setdefault(organisation(org), len(ids) + 1), 'name': org.name, 'section': org.section,
+                      'listNo': org.list_no, 'activeVacancies': vacancies.get(org.inn, 0), 'signals': signals.get(org.inn, []),
                       'events90d': totals.get(org.inn, 0), 'recentEvents': recent.get(org.inn, []), 'cards': cards.get(org.inn, []),
                       'lastEventDate': iso(last.get(org.inn))})
-    summary = {'total': len(items), 'withVacancies': sum(1 for i in items if i['activeVacancies']),
-               'withSignals': sum(1 for i in items if i['signals']), 'withEvents': sum(1 for i in items if i['events90d']),
-               'withCards': sum(1 for i in items if i['cards'])}
+
+    def organisations(field=None):
+        # One row per INN, counters per organisation: two INNs of one organisation and its card count once.
+        return len({i['orgId'] for i in items if field is None or i[field]})
+    summary = {'total': organisations(), 'inns': len(items), 'withVacancies': organisations('activeVacancies'),
+               'withSignals': organisations('signals'), 'withEvents': organisations('events90d'), 'withCards': organisations('cards')}
     sections = sorted({i['section'] for i in items if i['section']}, key=str.lower)
     return {'items': items, 'summary': summary, 'sections': sections, 'eventDays': EVENT_DAYS, 'lastImport': last_import(db)}
 

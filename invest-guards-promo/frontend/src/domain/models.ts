@@ -332,6 +332,8 @@ const watchlistBriefSchema = z.object({
 });
 export const watchlistOrgSchema = z.object({
   inn: z.string(),
+  // One row per INN; rows of one organisation share orgId.
+  orgId: z.number().optional(),
   name: z.string(),
   section: z.string().nullable().default(null),
   listNo: z.string().nullable().default(null),
@@ -360,6 +362,7 @@ export const watchlistImportInfoSchema = z.object({
 });
 export const watchlistOverviewSchema = z.object({
   items: watchlistOrgSchema.array(),
+  // Organisations, not INNs: one organisation may have several INNs.
   summary: z.object({
     total: z.number().default(0),
     withVacancies: z.number().default(0),
@@ -376,6 +379,7 @@ export const watchlistImportReportSchema = z.object({
   rowsTotal: z.number(),
   rowsAccepted: z.number(),
   rowsRejected: z.number(),
+  organisations: z.number().optional(),
   // Line numbers and reasons only: the server never echoes cell values.
   rejected: z.array(z.object({ line: z.number(), reason: z.string() })).default([]),
   sections: z.number().default(0),

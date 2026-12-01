@@ -40,6 +40,11 @@ export function filterWatchlist(items: WatchlistOrg[], filters: WatchlistFilters
   );
 }
 
+/** Organisations among list rows: a row per INN, several INNs of one organisation share orgId. */
+export function countOrganisations(items: WatchlistOrg[]) {
+  return new Set(items.map((item) => item.orgId ?? item.inn)).size;
+}
+
 export function organisationCount(count: number) {
   const mod100 = count % 100;
   const mod10 = count % 10;

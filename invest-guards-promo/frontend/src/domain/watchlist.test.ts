@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { candidateSchema, watchlistOrgSchema } from "./models";
 import { filterCandidates } from "./selectors";
-import { decodeCsv, displayDay, filterWatchlist, organisationCount, watchlistHint } from "./watchlist";
+import { countOrganisations, decodeCsv, displayDay, filterWatchlist, organisationCount, watchlistHint } from "./watchlist";
 import { cardProps } from "../services/analytics";
 
 // Synthetic organisations only: INNs with region code 00.
@@ -28,6 +28,16 @@ describe("watchlist helpers", () => {
     expect(filterWatchlist(items, { query: "  СТАНКО ", section: "all" }).map((i) => i.inn)).toEqual(["0000001011"]);
     expect(filterWatchlist(items, { query: "10432", section: "all" })).toHaveLength(1);
     expect(filterWatchlist(items, { query: "станко", section: "Энергия" })).toHaveLength(0);
+  });
+  it("counts organisations, not INNs", () => {
+    const items = [
+      watchlistOrgSchema.parse({ inn: "0000001011", orgId: 1, name: "АО «Тестовый станкозавод»" }),
+      watchlistOrgSchema.parse({ inn: "0000001029", orgId: 2, name: "ООО «Пример-Энерго»" }),
+      watchlistOrgSchema.parse({ inn: "0000001037", orgId: 2, name: "ООО «Пример-Энерго»" }),
+    ];
+    expect(countOrganisations(items)).toBe(2);
+    expect(countOrganisations(filterWatchlist(items, { query: "пример", section: "all" }))).toBe(1);
+    expect(countOrganisations(items.map(({ orgId: _, ...item }) => item))).toBe(3);
   });
   it("explains the mark and pluralises", () => {
     expect(watchlistHint({ name: "Тест", section: "Энергия", match: "inn" })).toBe("Энергия");

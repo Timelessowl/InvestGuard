@@ -140,10 +140,12 @@ describe("/api/state compatibility", () => {
     expect(overview.items[0].cards[1]).toEqual({ id: "INV-0255", company: "", status: "new", match: "name" });
     expect(overview.items[0].recentEvents[0]).toMatchObject({ municipality: null, eventDate: null, sourceId: "egrz" });
     expect(overview.items[1]).toMatchObject({ section: null, activeVacancies: 0, signals: [], cards: [], lastEventDate: null });
+    expect(watchlistOverviewSchema.parse({ items: [{ inn: "0000001011", orgId: 3, name: "Тест" }], summary: {} }).items[0].orgId).toBe(3);
     expect(overview).toMatchObject({ sections: [], eventDays: 90, lastImport: null, summary: { withCards: 0 } });
     const report = watchlistImportReportSchema.parse({ rowsTotal: 3, rowsAccepted: 2, rowsRejected: 1,
       rejected: [{ line: 4, reason: "не сходится контрольная сумма ИНН" }], importedAt: "2026-12-08T10:00:00+00:00" });
     expect(report).toMatchObject({ sections: 0, previous: 0, encoding: "utf-8", delimiter: "semicolon" });
+    expect(watchlistImportReportSchema.parse({ ...report, organisations: 1 }).organisations).toBe(1);
   });
   it("builds event filter queries", () => {
     expect(eventQuery({ watchlist: true })).toBe("?watchlist=true");

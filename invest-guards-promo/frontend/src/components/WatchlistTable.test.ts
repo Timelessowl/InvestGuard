@@ -1,9 +1,9 @@
-import { createElement } from "react";
+import { createElement, createRef } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { MemoryRouter } from "react-router-dom";
 import { describe, expect, it } from "vitest";
 import { watchlistImportReportSchema, watchlistOrgSchema } from "../domain/models";
-import { ImportReport } from "../pages/WatchlistPage";
+import { ImportReport, UploadPanel } from "../pages/WatchlistPage";
 import { WatchlistTable } from "./WatchlistTable";
 
 describe("watchlist page parts", () => {
@@ -39,5 +39,19 @@ describe("watchlist page parts", () => {
     expect(html).toContain("Строка 7");
     expect(html).toContain("…и ещё 1");
     expect(html).toContain("разделитель «,»");
+    const twoInns = watchlistImportReportSchema.parse({ ...result, organisations: 240 });
+    expect(renderToStaticMarkup(createElement(ImportReport, { result: twoInns, encoding: "utf-8" }))).toContain(
+      "Принято 240 организаций (ИНН: 247) из 250 строк",
+    );
+  });
+  it("keeps upload and clearing when the overview fails to load", () => {
+    const props = {
+      busy: false, uploading: false, confirmClear: false, report: null, fileInput: createRef<HTMLInputElement>(),
+      confirmButton: createRef<HTMLButtonElement>(), onFile: () => {}, onAskClear: () => {}, onClear: () => {}, onCancelClear: () => {},
+    };
+    const broken = renderToStaticMarkup(createElement(UploadPanel, { ...props, canClear: true }));
+    expect(broken).toContain("Выбрать CSV");
+    expect(broken).toContain("Очистить перечень");
+    expect(renderToStaticMarkup(createElement(UploadPanel, { ...props, canClear: false }))).not.toContain("Очистить перечень");
   });
 });

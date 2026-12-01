@@ -1,10 +1,10 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type RefObject } from "react";
 import { Briefcase, CircleAlert, FileUp, Lock, Search, Star, Trash, Users, FolderOpen } from "lucide-react";
 import { useApp } from "../app/AppProvider";
 import { StatCard, Spinner } from "../components/ui";
 import { WatchlistTable } from "../components/WatchlistTable";
 import type { WatchlistImportReport, WatchlistOverview } from "../domain/models";
-import { WATCHLIST_MAX_BYTES, decodeCsv, filterWatchlist, organisationCount } from "../domain/watchlist";
+import { WATCHLIST_MAX_BYTES, countOrganisations, decodeCsv, filterWatchlist, organisationCount } from "../domain/watchlist";
 import { track } from "../services/analytics";
 
 const sourceLabels: Record<string, string> = {
@@ -18,7 +18,10 @@ function lastImportNote(data: WatchlistOverview) {
   const last = data.lastImport;
   if (!last) return "Перечень ещё не загружали";
   const when = new Date(last.importedAt).toLocaleString("ru", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
-  return last.source === "clear" ? `Очищен ${when}` : `Загружен ${when}, ${sourceLabels[last.source] ?? last.source}`;
+  if (last.source === "clear") return `Очищен ${when}`;
+  // A row per INN: an organisation with two INNs counts once.
+  const inns = data.items.length !== data.summary.total ? ` · ИНН: ${data.items.length}` : "";
+  return `Загружен ${when}, ${sourceLabels[last.source] ?? last.source}${inns}`;
 }
 
 export function FormatHelp() {
@@ -31,7 +34,7 @@ export function FormatHelp() {
       <ul>
         <li>Кодировка UTF-8 (в том числе с BOM) или Windows-1251, разделитель «;», «,» или табуляция — подходит файл, пересохранённый в Excel.</li>
         <li>ИНН из 10 или 12 цифр с верной контрольной суммой. Если у организации несколько ИНН, каждый — отдельной строкой.</li>
-        <li>Загрузка заменяет перечень целиком. Строки с ошибками не принимаются, в отчёте видны их номера и причины.</li>
+        <li>Загрузка заменяет перечень целиком. Строки с ошибками не принимаются, в отчёте видны их номера (как в Excel) и причины.</li>
         <li>Перечень не для распространения: он хранится только в базе сервиса и не передаётся ассистенту, GigaChat и в выгрузку CSV.</li>
       </ul>
     </div>
@@ -80,9 +83,10 @@ export default function WatchlistPage() {
       const result = await mutate(() => api.importWatchlist(text));
       setReport({ result, encoding });
       // Counters only: names and INNs of the list never go to analytics.
-      track("watchlist_import", { accepted: result.rowsAccepted, rejected: result.rowsRejected, total: result.rowsTotal });
+      const organisations = result.organisations ?? result.rowsAccepted;
+      track("watchlist_import", { accepted: result.rowsAccepted, rejected: result.rowsRejected, total: result.rowsTotal, organisations });
       notify(
-        `Перечень загружен: ${organisationCount(result.rowsAccepted)}` +
+        `Перечень загружен: ${organisationCount(organisations)}` +
           (result.rowsRejected ? `, строк с ошибками: ${result.rowsRejected}` : ""),
       );
       setVersion((value) => value + 1);
@@ -97,7 +101,7 @@ export default function WatchlistPage() {
     try {
       const result = await mutate(() => api.clearWatchlist());
       track("watchlist_clear", { removed: result.removed });
-      notify(`Перечень очищен: удалено ${organisationCount(result.removed)}`);
+      notify(`Перечень очищен, удалено ИНН: ${result.removed}`);
       setReport(null);
       setVersion((value) => value + 1);
     } catch {
@@ -107,6 +111,7 @@ export default function WatchlistPage() {
     }
   }
   const items = data ? filterWatchlist(data.items, { query, section }) : [];
+  const shown = countOrganisations(items);
   const total = data?.summary.total ?? 0;
   return (
     <>
@@ -197,8 +202,8 @@ export default function WatchlistPage() {
               </div>
               <div className="results-strip">
                 <span aria-live="polite" role="status">
-                  {organisationCount(items.length)}
-                  {items.length !== total ? ` из ${total}` : ""}
+                  {organisationCount(shown)}
+                  {shown !== total ? ` из ${total}` : ""}
                 </span>
                 {(query || section !== "all") && (
                   <button
@@ -230,75 +235,114 @@ export default function WatchlistPage() {
               <FormatHelp />
             </section>
           )}
-          <section className="panel watchlist-upload" aria-labelledby="watchlist-upload-title">
-            <div className="panel-heading">
-              <div>
-                <h2 id="watchlist-upload-title">Загрузка перечня</h2>
-                <p>Новый файл заменяет перечень целиком. Если на сервере задан WATCHLIST_PATH, файл оттуда перечитывается при изменении.</p>
-              </div>
-              <div className="inline-actions">
-                <input
-                  ref={fileInput}
-                  id="watchlist-file"
-                  className="sr-only"
-                  type="file"
-                  accept=".csv,.txt,.tsv,text/csv,text/plain"
-                  disabled={busy}
-                  onChange={(event) => {
-                    const file = event.target.files?.[0];
-                    if (file) void upload(file);
-                  }}
-                />
-                <button className="button button-primary" disabled={busy} onClick={() => fileInput.current?.click()}>
-                  {uploading ? <Spinner /> : <FileUp size={17} aria-hidden="true" />}
-                  Выбрать CSV
-                </button>
-                {total > 0 && (
-                  <button className="button button-danger" disabled={busy || confirmClear} onClick={() => setConfirmClear(true)}>
-                    <Trash size={16} aria-hidden="true" />
-                    Очистить перечень
-                  </button>
-                )}
-              </div>
-            </div>
-            <div className="watchlist-upload-body">
-              {confirmClear && (
-                <div className="rejection-confirm" role="alert">
-                  <CircleAlert size={20} aria-hidden="true" />
-                  <div>
-                    <strong>Очистить перечень важных организаций?</strong>
-                    <p>Метки пропадут из очереди и карточек. Вернуть перечень можно повторной загрузкой файла.</p>
-                    <div className="inline-actions">
-                      <button ref={confirmButton} className="button button-danger" disabled={busy} onClick={() => void clear()}>
-                        Очистить
-                      </button>
-                      <button className="button" disabled={busy} onClick={() => setConfirmClear(false)}>
-                        Отмена
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              )}
-              {report && <ImportReport result={report.result} encoding={report.encoding} />}
-              {total > 0 && <FormatHelp />}
-            </div>
-          </section>
         </>
+      )}
+      {(data || loadError) && (
+        <UploadPanel
+          busy={busy}
+          uploading={uploading}
+          canClear={total > 0 || loadError !== null}
+          confirmClear={confirmClear}
+          report={report}
+          fileInput={fileInput}
+          confirmButton={confirmButton}
+          onFile={(file) => void upload(file)}
+          onAskClear={() => setConfirmClear(true)}
+          onClear={() => void clear()}
+          onCancelClear={() => setConfirmClear(false)}
+        />
       )}
     </>
   );
 }
 
+interface UploadPanelProps {
+  busy: boolean;
+  uploading: boolean;
+  /** The list has rows, or its overview failed to load: clearing is the way out of a list that breaks the page. */
+  canClear: boolean;
+  confirmClear: boolean;
+  report: { result: WatchlistImportReport; encoding: string } | null;
+  fileInput: RefObject<HTMLInputElement | null>;
+  confirmButton: RefObject<HTMLButtonElement | null>;
+  onFile: (file: File) => void;
+  onAskClear: () => void;
+  onClear: () => void;
+  onCancelClear: () => void;
+}
+
+export function UploadPanel(props: UploadPanelProps) {
+  const { busy, uploading, canClear, confirmClear, report, fileInput, confirmButton } = props;
+  return (
+    <section className="panel watchlist-upload" aria-labelledby="watchlist-upload-title">
+      <div className="panel-heading">
+        <div>
+          <h2 id="watchlist-upload-title">Загрузка перечня</h2>
+          <p>Новый файл заменяет перечень целиком. Если на сервере задан WATCHLIST_PATH, файл оттуда перечитывается при изменении.</p>
+        </div>
+        <div className="inline-actions">
+          <input
+            ref={fileInput}
+            id="watchlist-file"
+            className="sr-only"
+            type="file"
+            accept=".csv,.txt,.tsv,text/csv,text/plain"
+            disabled={busy}
+            onChange={(event) => {
+              const file = event.target.files?.[0];
+              if (file) props.onFile(file);
+            }}
+          />
+          <button className="button button-primary" disabled={busy} onClick={() => fileInput.current?.click()}>
+            {uploading ? <Spinner /> : <FileUp size={17} aria-hidden="true" />}
+            Выбрать CSV
+          </button>
+          {canClear && (
+            <button className="button button-danger" disabled={busy || confirmClear} onClick={props.onAskClear}>
+              <Trash size={16} aria-hidden="true" />
+              Очистить перечень
+            </button>
+          )}
+        </div>
+      </div>
+      <div className="watchlist-upload-body">
+        {confirmClear && (
+          <div className="rejection-confirm" role="alert">
+            <CircleAlert size={20} aria-hidden="true" />
+            <div>
+              <strong>Очистить перечень важных организаций?</strong>
+              <p>Метки пропадут из очереди и карточек. Вернуть перечень можно повторной загрузкой файла.</p>
+              <div className="inline-actions">
+                <button ref={confirmButton} className="button button-danger" disabled={busy} onClick={props.onClear}>
+                  Очистить
+                </button>
+                <button className="button" disabled={busy} onClick={props.onCancelClear}>
+                  Отмена
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+        {report && <ImportReport result={report.result} encoding={report.encoding} />}
+        {canClear && <FormatHelp />}
+      </div>
+    </section>
+  );
+}
+
 export function ImportReport({ result, encoding }: { result: WatchlistImportReport; encoding: string }) {
   const hidden = result.rowsRejected - result.rejected.length;
+  // A row per INN: an organisation with two INNs takes two rows and counts once.
+  const organisations = result.organisations ?? result.rowsAccepted;
   return (
     <div className="watchlist-report" role="status">
       <strong>
-        Принято {organisationCount(result.rowsAccepted)} из {result.rowsTotal} строк
+        Принято {organisationCount(organisations)}
+        {organisations !== result.rowsAccepted ? ` (ИНН: ${result.rowsAccepted})` : ""} из {result.rowsTotal} строк
         {result.rowsRejected ? `, отклонено строк: ${result.rowsRejected}` : ""}
       </strong>
       <p className="helper">
-        Разделов: {result.sections} · до загрузки в перечне было {result.previous} · кодировка {encoding} · разделитель{" "}
+        Разделов: {result.sections} · ИНН в перечне до загрузки: {result.previous} · кодировка {encoding} · разделитель{" "}
         {delimiterLabels[result.delimiter] ?? result.delimiter}
       </p>
       {result.rejected.length > 0 && (
