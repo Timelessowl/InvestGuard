@@ -36,6 +36,8 @@ x-backend-env: &backend-env
   TRUDVSEM_OVERLAP_MINUTES: ${TRUDVSEM_OVERLAP_MINUTES:-60}
   VACANCY_CATEGORIES_PATH: ${VACANCY_CATEGORIES_PATH:-}
   HIRING_SIGNALS_PATH: ${HIRING_SIGNALS_PATH:-}
+  # Confidential list file inside the containers; mount it read-only in compose.override.yaml (not in Git).
+  WATCHLIST_PATH: ${WATCHLIST_PATH:-}
   SOURCE_KINDS: rss
   # The scheduler runs in the worker service, not a second time inside the API.
   PIPELINE_WORKER: "0"
