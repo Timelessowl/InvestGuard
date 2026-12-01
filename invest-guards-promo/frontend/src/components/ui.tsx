@@ -1,12 +1,29 @@
 import { useEffect, useRef, type ReactNode } from "react";
-import { X, LoaderCircle, ArrowRight } from "lucide-react";
-import { statusLabels, type CandidateStatus } from "../domain/models";
+import { X, LoaderCircle, ArrowRight, Star } from "lucide-react";
+import { statusLabels, type CandidateStatus, type WatchlistMark } from "../domain/models";
+import { WATCHLIST_LABEL, watchlistHint } from "../domain/watchlist";
 
 export function StatusBadge({ status }: { status: CandidateStatus }) {
   return (
     <span className={`badge status-${status}`}>
       <span className="status-dot" aria-hidden="true" />
       {statusLabels[status]}
+    </span>
+  );
+}
+/** Company is on the ministry list; the hint gives the section and warns when only the name matched. */
+export function WatchlistChip({ mark, detailed = false }: { mark: WatchlistMark | null; detailed?: boolean }) {
+  if (!mark) return null;
+  const hint = watchlistHint(mark);
+  return (
+    <span
+      className={`watchlist-chip ${mark.match === "name" ? "watchlist-chip-name" : ""}`}
+      title={hint}
+      aria-label={`${WATCHLIST_LABEL}: ${hint}`}
+    >
+      <Star size={11} aria-hidden="true" />
+      {WATCHLIST_LABEL}
+      {detailed && <span className="watchlist-chip-detail">{hint}</span>}
     </span>
   );
 }

@@ -7,6 +7,8 @@ export interface QueueFilters {
   sector: string;
   sort: SortOrder;
   urgent?: boolean;
+  /** Only companies from the ministry list of important organisations. */
+  watchlist?: boolean;
 }
 export function filterCandidates(
   candidates: Candidate[],
@@ -31,6 +33,7 @@ export function filterCandidates(
             ? c.status === "new" || c.status === "review"
             : c.status === filters.status)) &&
         (!filters.urgent || c.urgency === "high") &&
+        (!filters.watchlist || c.watchlist !== null) &&
         (filters.sector === "all" || c.sector === filters.sector),
     )
     .sort((a, b) =>

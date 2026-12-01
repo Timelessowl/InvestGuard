@@ -16,6 +16,7 @@ import {
   RotateCw,
   MapPinned,
   Bot,
+  Star,
 } from "lucide-react";
 import { useApp } from "./AppProvider";
 import { queueMetrics } from "../domain/selectors";
@@ -33,6 +34,7 @@ const sections = [
     icon: ListFilter,
   },
   { to: "/sources", label: "Источники", short: "Источники", icon: Database },
+  { to: "/watchlist", label: "Важные организации", short: "Важные", icon: Star },
   { to: "/map", label: "Карта проектов", short: "Карта", icon: MapPinned },
   {
     to: "/analytics",
