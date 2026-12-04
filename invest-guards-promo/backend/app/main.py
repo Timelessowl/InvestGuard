@@ -19,7 +19,7 @@ from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
 from . import service, umami
-from . import events, service, watchlist
+from . import events, organizations, projects, service, watchlist
 from .agent import Agent
 from .auth import AuthSettings
 from .collectors import collect_source
@@ -30,9 +30,10 @@ from .llm import BudgetExceeded, LlmClient, LlmError
 from .net import http_client
 from .pipeline import process_pending, stage_counts
 from .schemas import (Candidate, CandidatePatch, CandidateView, ChatReply, ChatRequest, CollectResult, DataSource, DocumentOut,
-                      EventDetail, EventOut, EventPage, EventType, ExportResult, FocusUsage, LlmUsage, NewSignal, PilotAnalytics,
-                      ProcessingStatus, RiskCheckRequest, SourceCheck, SourceRun, State, WatchlistCleared, WatchlistImportReport,
-                      WatchlistOverview)
+                      EventDetail, EventLinkRequest, EventOut, EventPage, EventReviewRequest, EventType, ExportResult, FocusUsage,
+                      IdentifierRequest, LlmUsage, MergeRequest, NewSignal, OrganizationDetail, OrganizationPage, PilotAnalytics,
+                      ProcessingStatus, ProjectHistory, ProjectPatch, RelatedProjects, RelationRequest, RiskCheckRequest, SourceCheck,
+                      SourceRun, SplitRequest, SplitResult, State, WatchlistCleared, WatchlistImportReport, WatchlistOverview)
 from .worker import start_background
 
 log = logging.getLogger(__name__)
@@ -242,6 +243,104 @@ def create_app(database_url=None, llm_transport=None, fetch_transport=None, llm_
     def candidate_events(candidate_id: str, db: Session = Depends(session)):
         return events.candidate_events(db, candidate_id)
 
+    def card_view(db, candidate_id):
+        return watchlist.annotate(db, [service.get_candidate(db, candidate_id)])[0]
+
+    @app.get('/api/candidates/{candidate_id}/history', response_model=ProjectHistory,
+             description='История проекта: первое событие, все события и публикации по дате, источники доказательств, '
+                         'смены стадии с причинами и журнал изменений (с карточками, присоединёнными к этой).')
+    def candidate_history(candidate_id: str, db: Session = Depends(session)):
+        return projects.history_view(db, candidate_id)
+
+    @app.get('/api/candidates/{candidate_id}/related', response_model=RelatedProjects,
+             description='Другие проекты той же организации и связанных организаций, карточки с тем же названием '
+                         '(только для проверки, не склеиваются) и события, которые можно связать с проектом.')
+    def candidate_related(candidate_id: str, db: Session = Depends(session)):
+        return projects.related(db, candidate_id)
+
+    @app.patch('/api/candidates/{candidate_id}/project', response_model=CandidateView,
+               description='Сведения о проекте: ИНН, тип, объект, адреса, кадастровые номера, стадия. Пишется в историю с причиной. '
+                           'Контур.Фокус не вызывается.')
+    def candidate_project(candidate_id: str, patch: ProjectPatch, db: Session = Depends(session)):
+        return card_view(db, projects.update_project(db, candidate_id, patch))
+
+    @app.post('/api/candidates/{candidate_id}/merge', response_model=CandidateView,
+              description='Присоединяет карточку otherId к этой: события, доказательства и документы переходят сюда, '
+                          'присоединённая уходит из очереди и хранит историю. Карточки с разными ИНН не объединяются.')
+    def candidate_merge(candidate_id: str, input: MergeRequest, db: Session = Depends(session)):
+        return card_view(db, projects.merge(db, candidate_id, input.otherId, input.reason))
+
+    @app.post('/api/candidates/{candidate_id}/split', response_model=SplitResult,
+              description='Выделяет события и публикации (по URL) в отдельный проект: новую карточку или существующую targetId. '
+                          'Правила больше не связывают перенесённые события с исходной карточкой.')
+    def candidate_split(candidate_id: str, input: SplitRequest, db: Session = Depends(session)):
+        source, target = projects.split(db, candidate_id, input)
+        return SplitResult(source=card_view(db, source), target=card_view(db, target))
+
+    @app.post('/api/events/{event_id}/link', response_model=CandidateView,
+              description='Аналитик связывает событие с проектом (подтверждённое совпадение). sameOrganization: запомнить ОГРН '
+                          'и ID работодателя из события как идентификаторы организации карточки.')
+    def event_link(input: EventLinkRequest, event_id: int = Path(ge=1, le=2 ** 63 - 1), db: Session = Depends(session)):
+        return card_view(db, projects.link_event(db, event_id, input.candidateId, input.reason, input.sameOrganization))
+
+    @app.delete('/api/events/{event_id}/link/{candidate_id}', response_model=CandidateView,
+                description='Событие не относится к проекту: связь снимается, правила больше не свяжут его с этой карточкой.')
+    def event_unlink(candidate_id: str, event_id: int = Path(ge=1, le=2 ** 63 - 1),
+                     reason: str | None = Query(None, max_length=500), db: Session = Depends(session)):
+        return card_view(db, projects.unlink_event(db, event_id, candidate_id, reason))
+
+    @app.post('/api/events/{event_id}/review', response_model=EventDetail,
+              description='Решение по событию: ignore — скрыть, relink — проверить правилами заново, new_card — отдельный проект.')
+    def event_review(input: EventReviewRequest, event_id: int = Path(ge=1, le=2 ** 63 - 1), db: Session = Depends(session)):
+        projects.review_event(db, event_id, input.action, input.reason)
+        return events.get_event(db, event_id)
+
+    @app.get('/api/organizations', response_model=OrganizationPage,
+             description='Юрлица из событий и карточек: ИНН, ОГРН, число проектов и событий. q — часть названия или ИНН.')
+    def organization_list(q: str | None = Query(None, max_length=200), inn: str | None = Query(None, pattern=r'^(\d{10}|\d{12})$'),
+                          limit: int = Query(50, ge=1, le=200), offset: int = Query(0, ge=0, le=1_000_000),
+                          db: Session = Depends(session)):
+        return organizations.list_organizations(db, q, inn, limit, offset)
+
+    @app.get('/api/organizations/{organization_id}', response_model=OrganizationDetail)
+    def organization_detail(organization_id: int = Path(ge=1, le=2 ** 63 - 1), db: Session = Depends(session)):
+        return organizations.detail(db, organization_id)
+
+    @app.get('/api/organizations/{organization_id}/projects', response_model=list[CandidateView],
+             description='Все инвестиционные проекты (карточки) организации.')
+    def organization_projects(organization_id: int = Path(ge=1, le=2 ** 63 - 1), db: Session = Depends(session)):
+        record = organizations.get(db, organization_id)
+        return watchlist.annotate(db, [service.card_payload(r) for r in organizations.active_cards(db, record.inn)])
+
+    @app.get('/api/organizations/{organization_id}/events', response_model=EventPage)
+    def organization_events(organization_id: int = Path(ge=1, le=2 ** 63 - 1), limit: int = Query(50, ge=1, le=200),
+                            offset: int = Query(0, ge=0, le=1_000_000), db: Session = Depends(session)):
+        organizations.get(db, organization_id)
+        return events.list_events(db, limit=limit, offset=offset, organization=organization_id)
+
+    @app.post('/api/organizations/{organization_id}/identifiers', response_model=OrganizationDetail,
+              description='Аналитик подтверждает ОГРН или ID организации в источнике (scheme — id источника). '
+                          'События, ждавшие сопоставления, проверяются заново.')
+    def organization_identifier(input: IdentifierRequest, organization_id: int = Path(ge=1, le=2 ** 63 - 1),
+                                db: Session = Depends(session)):
+        return organizations.add_identifier(db, organization_id, input.scheme, input.value)
+
+    @app.delete('/api/organizations/{organization_id}/identifiers/{scheme}/{value}', response_model=OrganizationDetail)
+    def organization_identifier_delete(scheme: str = Path(max_length=64), value: str = Path(max_length=200),
+                                       organization_id: int = Path(ge=1, le=2 ** 63 - 1), db: Session = Depends(session)):
+        return organizations.remove_identifier(db, organization_id, scheme, value)
+
+    @app.post('/api/organizations/{organization_id}/relations', response_model=OrganizationDetail,
+              description='Связь организаций (группа, материнская, правопреемник). Проекты связанных организаций не объединяются.')
+    def organization_relation(input: RelationRequest, organization_id: int = Path(ge=1, le=2 ** 63 - 1),
+                              db: Session = Depends(session)):
+        return organizations.add_relation(db, organization_id, input)
+
+    @app.delete('/api/organizations/{organization_id}/relations/{relation_id}', response_model=OrganizationDetail)
+    def organization_relation_delete(organization_id: int = Path(ge=1, le=2 ** 63 - 1), relation_id: int = Path(ge=1, le=2 ** 63 - 1),
+                                     db: Session = Depends(session)):
+        return organizations.remove_relation(db, organization_id, relation_id)
+
     @app.get('/api/watchlist', response_model=WatchlistOverview,
              description='Важные организации из перечня министерства: вакансии, кадровые сигналы, события и карточки по каждой.')
     def watchlist_overview(db: Session = Depends(session)):
@@ -307,7 +406,9 @@ def create_app(database_url=None, llm_transport=None, fetch_transport=None, llm_
 
     @app.post('/api/exports', response_model=ExportResult, status_code=201)
     def export(db: Session = Depends(session)):
-        records = list(db.scalars(select(CandidateRecord).where(CandidateRecord.payload['status'].astext == 'approved').order_by(CandidateRecord.number).with_for_update()))
+        records = list(db.scalars(select(CandidateRecord).where(CandidateRecord.payload['status'].astext == 'approved',
+                                                          CandidateRecord.merged_into.is_(None))
+                                  .order_by(CandidateRecord.number).with_for_update()))
         # PostgreSQL rechecks the status predicate after waiting on another exporter.
         if not records:
             raise HTTPException(409, 'Нет одобренных проектов для экспорта. Сначала примите решение по карточке.')
