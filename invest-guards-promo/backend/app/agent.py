@@ -90,11 +90,11 @@ class Agent:
     def update_candidate(self, id, status=None, owner=None, next_action=None):
         fields = {k: v for k, v in {'status': status, 'owner': owner, 'nextAction': next_action}.items() if v}
         with self.sessions() as db:
-            return brief(service.patch_candidate(db, id, CandidatePatch(**fields)).model_dump())
+            return brief(service.patch_candidate(db, id, CandidatePatch(**fields), actor='assistant').model_dump())
 
     def create_signal(self, **fields):
         with self.sessions() as db:
-            return brief(service.create_manual(db, NewSignal(**fields)).model_dump())
+            return brief(service.create_manual(db, NewSignal(**fields), actor='assistant').model_dump())
 
     def search_documents(self, query='', stage='all', source_id=None, limit=10):
         with self.sessions() as db:
@@ -137,7 +137,7 @@ class Agent:
         if not self.focus:
             return {'error': 'Контур.Фокус не подключён'}
         with self.sessions() as db:
-            candidate = service.check_candidate(db, self.focus, id, inn or None, bool(force))
+            candidate = service.check_candidate(db, self.focus, id, inn or None, bool(force), actor='assistant')
         risk = candidate.risk.model_dump()
         zones = {'red': 'красная зона', 'yellow': 'жёлтая зона', 'green': 'зелёная зона'}
         return {'id': candidate.id, 'inn': candidate.inn, 'company': risk['company'], 'status': risk['status'], 'verdict': zones[risk['verdict']],
