@@ -2,6 +2,8 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
+from .common import STAGES
+
 Status = Literal['new', 'review', 'approved', 'exported', 'rejected']
 Action = Literal['Связаться с компанией', 'Запросить данные', 'Передать эксперту', 'Продолжить мониторинг']
 Score = Annotated[float, Field(ge=0, le=100)]
@@ -24,6 +26,14 @@ class Evidence(BaseModel):
     eventId: int | None = None
     eventType: str | None = None
     occurredAt: str | None = None  # ISO date
+
+
+class ProjectInfo(BaseModel):
+    """What tells one project of a company from another. Optional since P7, older cards have none."""
+    projectType: str | None = None
+    objectName: str | None = None
+    addresses: list[str] = Field(default_factory=list)
+    cadastralNumbers: list[str] = Field(default_factory=list)
 
 
 class Candidate(BaseModel):
@@ -53,6 +63,7 @@ class Candidate(BaseModel):
     origin: Literal['demo', 'manual', 'ai', 'events'] = 'demo'
     inn: str | None = None
     risk: 'RiskReport | None' = None
+    project: ProjectInfo | None = None
 
 
 class RiskFlag(BaseModel):
@@ -89,6 +100,8 @@ class WatchlistMark(BaseModel):
 class CandidateView(Candidate):
     """Card as the API shows it: the stored payload plus marks computed on read."""
     watchlist: WatchlistMark | None = None
+    # The analyst merged this card into another project; such cards are not listed.
+    mergedInto: str | None = None
 
 
 class NewSignal(BaseModel):
@@ -454,6 +467,219 @@ class WatchlistImportReport(BaseModel):
 
 class WatchlistCleared(BaseModel):
     removed: int
+
+
+CardId = Annotated[str, StringConstraints(strip_whitespace=True, pattern=r'^INV-\d{1,18}$')]
+Reason = Annotated[str, StringConstraints(strip_whitespace=True, max_length=500)] | None
+InnValue = Annotated[str, StringConstraints(strip_whitespace=True, pattern=r'^(\d{10}|\d{12})$')]
+CADASTRAL_PATTERN = r'^[0-9]{2}:[0-9]{2}:[0-9]{6,7}:[0-9]+$'
+Confidence = Literal['confirmed', 'probable', 'manual_review']
+Actor = Literal['system', 'analyst', 'assistant']
+RelationKind = Literal['group', 'parent', 'successor', 'other']
+
+
+class ProjectPatch(BaseModel):
+    """Analyst edits what identifies the project; an empty string clears a text field."""
+    model_config = ConfigDict(extra='forbid')
+    inn: InnValue | None = None
+    projectType: Annotated[str, StringConstraints(strip_whitespace=True, max_length=120)] | None = None
+    objectName: Annotated[str, StringConstraints(strip_whitespace=True, max_length=300)] | None = None
+    addresses: list[Annotated[str, StringConstraints(strip_whitespace=True, min_length=3, max_length=500)]] | None = \
+        Field(default=None, max_length=20)
+    cadastralNumbers: list[Annotated[str, StringConstraints(strip_whitespace=True, pattern=CADASTRAL_PATTERN)]] | None = \
+        Field(default=None, max_length=50)
+    stage: Literal[tuple(STAGES)] | None = None
+    reason: Reason = None
+
+    @model_validator(mode='after')
+    def require_changes(self):
+        if not (self.model_fields_set - {'reason'}) or any(getattr(self, key) is None for key in self.model_fields_set):
+            raise ValueError('Укажите хотя бы одно изменение; пустые значения недопустимы.')
+        return self
+
+
+class MergeRequest(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    otherId: CardId
+    reason: Reason = None
+
+
+class SplitRequest(BaseModel):
+    """Events and news evidence (by URL) that form another project: a new card or an existing one."""
+    model_config = ConfigDict(extra='forbid')
+    eventIds: list[Annotated[int, Field(ge=1)]] = Field(default_factory=list, max_length=200)
+    evidenceUrls: list[Annotated[str, StringConstraints(max_length=2000)]] = Field(default_factory=list, max_length=200)
+    targetId: CardId | None = None
+    reason: Reason = None
+
+    @model_validator(mode='after')
+    def require_items(self):
+        if not self.eventIds and not self.evidenceUrls:
+            raise ValueError('Выберите события или доказательства, которые относятся к другому проекту.')
+        return self
+
+
+class EventLinkRequest(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    candidateId: CardId
+    reason: Reason = None
+    # The event's employer id or OGRN is the card's organisation: remember it as a confirmed identifier.
+    sameOrganization: bool = False
+
+
+class EventReviewRequest(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    action: Literal['ignore', 'new_card', 'relink']
+    reason: Reason = None
+
+
+class IdentifierRequest(BaseModel):
+    """OGRN or an employer id in a source (scheme is the source id) confirmed by the analyst."""
+    model_config = ConfigDict(extra='forbid')
+    scheme: Annotated[str, StringConstraints(strip_whitespace=True, pattern=r'^[a-z0-9][a-z0-9_-]{1,63}$')]
+    value: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
+
+
+class RelationRequest(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    relatedId: Annotated[int, Field(ge=1)] | None = None
+    relatedInn: InnValue | None = None
+    kind: RelationKind
+    note: Reason = None
+
+    @model_validator(mode='after')
+    def one_target(self):
+        if (self.relatedId is None) == (self.relatedInn is None):
+            raise ValueError('Укажите связанную организацию: relatedId или relatedInn.')
+        return self
+
+
+class HistoryEntry(BaseModel):
+    id: int
+    cardId: str
+    at: str
+    actor: Actor
+    action: str
+    title: str
+    fromValue: str | None
+    toValue: str | None
+    reason: str | None
+    eventId: int | None
+    otherId: str | None
+
+
+class TimelineItem(BaseModel):
+    date: str | None  # ISO date of the fact, None for old evidence without one
+    displayDate: str
+    kind: Literal['event', 'document', 'manual']
+    title: str
+    source: str
+    url: str | None = None
+    eventId: int | None = None
+    eventType: str | None = None
+    typeTitle: str | None = None
+    confidence: Confidence | None = None
+    linkedBy: Literal['rule', 'analyst'] | None = None
+    municipality: str | None = None
+
+
+class EvidenceSource(BaseModel):
+    source: str
+    count: int
+    firstDate: str | None
+    lastDate: str | None
+
+
+class OrganizationBrief(BaseModel):
+    id: int
+    inn: str | None
+    ogrn: str | None
+    name: str
+
+
+class ProjectHistory(BaseModel):
+    id: str
+    company: str
+    stage: str
+    status: Status
+    organization: OrganizationBrief | None
+    project: ProjectInfo | None
+    firstSeenAt: str
+    firstEvent: TimelineItem | None
+    lastEventDate: str | None
+    timeline: list[TimelineItem]
+    sources: list[EvidenceSource]
+    stageChanges: list[HistoryEntry]
+    changes: list[HistoryEntry]
+    mergedInto: str | None
+    mergedFrom: list[str]
+
+
+class ProjectBrief(BaseModel):
+    id: str
+    company: str
+    city: str
+    stage: str
+    status: str
+    inn: str | None
+    projectType: str | None
+    events: int
+    reason: str
+
+
+class RelatedEvent(BaseModel):
+    event: EventOut
+    match: Literal['suggested', 'organization', 'name']
+    reason: str
+
+
+class RelatedProjects(BaseModel):
+    organization: OrganizationBrief | None
+    projects: list[ProjectBrief]
+    nameMatches: list[ProjectBrief]
+    events: list[RelatedEvent]
+
+
+class OrganizationIdentifier(BaseModel):
+    scheme: str
+    value: str
+    verified: bool
+    source: str
+    note: str | None
+
+
+class OrganizationRelation(BaseModel):
+    id: int
+    kind: RelationKind
+    label: str
+    organization: OrganizationBrief
+    note: str | None
+
+
+class OrganizationSummary(OrganizationBrief):
+    projects: int
+    events: int
+
+
+class OrganizationDetail(OrganizationBrief):
+    names: list[str]
+    identifiers: list[OrganizationIdentifier]
+    relations: list[OrganizationRelation]
+    projects: list[ProjectBrief]
+    events: int
+    lastEventDate: str | None
+
+
+class OrganizationPage(BaseModel):
+    items: list[OrganizationSummary]
+    total: int
+    limit: int
+    offset: int
+
+
+class SplitResult(BaseModel):
+    source: CandidateView
+    target: CandidateView
 
 
 class State(BaseModel):
