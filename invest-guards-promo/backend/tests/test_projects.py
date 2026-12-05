@@ -149,6 +149,8 @@ def test_events_from_different_sources_join_one_site(env):
     stage = project['stageChanges'][-1]
     assert (stage['fromValue'], stage['toValue'], stage['actor']) == ('Подготовка', 'Строительство', 'system')
     assert 'Разрешение на строительство цеха' in stage['reason']
+    linked = [c for c in project['changes'] if c['action'] == 'event_linked']
+    assert {c['eventTitle'] for c in linked} >= {'Увеличение мощности до 3 МВт', 'Разрешение на строительство цеха'}
     assert changes(api, card['id'], 'created')[0]['reason'].startswith('Порог')
 
     # The analyst moves the stage on, with a reason; rules never move it back.

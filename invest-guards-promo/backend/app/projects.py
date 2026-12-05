@@ -556,7 +556,9 @@ def history_view(db, candidate_id):
     merged_from = list(db.scalars(select(CandidateRecord.number).where(CandidateRecord.merged_into == number).order_by(CandidateRecord.number)))
     rows = list(db.scalars(select(CandidateHistoryRecord).where(CandidateHistoryRecord.candidate_number.in_([number, *merged_from]))
                            .order_by(CandidateHistoryRecord.at.desc(), CandidateHistoryRecord.id.desc()).limit(MAX_CHANGES)))
-    changes = [history.entry(row) for row in rows]
+    titles = dict(db.execute(select(EventRecord.id, EventRecord.title).where(
+        EventRecord.id.in_({row.event_id for row in rows if row.event_id} or {0}))).all())
+    changes = [{**history.entry(row), 'eventTitle': titles.get(row.event_id)} for row in rows]
     dates = [item['date'] for item in timeline if item['date']]
     return {'id': payload.get('id') or card_id(number), 'company': payload.get('company', ''), 'stage': payload.get('stage', ''),
             'status': payload.get('status', 'new'), 'organization': organizations.brief(organizations.by_inn(db, payload.get('inn'))),

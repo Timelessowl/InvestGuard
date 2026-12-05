@@ -566,6 +566,7 @@ class HistoryEntry(BaseModel):
     reason: str | None
     eventId: int | None
     otherId: str | None
+    eventTitle: str | None = None
 
 
 class TimelineItem(BaseModel):

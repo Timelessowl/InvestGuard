@@ -17,6 +17,7 @@ import { useApp } from "../app/AppProvider";
 import { cardProps, secondsSince, track } from "../services/analytics";
 import { BarChart, CloseButton, Modal, Spinner, StatusBadge, WatchlistChip } from "./ui";
 import { RiskBadge, RiskPanel } from "./RiskPanel";
+import { ProjectPanel } from "./ProjectPanel";
 
 function Excerpt({ text, highlights }: { text: string; highlights: string[] }) {
   // Render untrusted excerpts as React text; mark only known text segments, never HTML.
@@ -217,6 +218,7 @@ export function CandidateDialog({
             ))}
           </div>
         </section>
+        <ProjectPanel candidate={candidate} />
         <RiskPanel candidate={candidate} />
         <section className="detail-section">
           <h3>Следующий шаг</h3>

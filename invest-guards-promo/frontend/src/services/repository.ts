@@ -1,11 +1,12 @@
 import { z } from "zod";
 import {
   candidateSchema, chatReplySchema, collectResultSchema, documentSchema, eventDetailSchema, eventPageSchema, eventSchema,
-  eventTypeSchema, newSignalSchema, processResultSchema, sourceCheckSchema, sourceRunSchema, stateSchema,
-  watchlistImportReportSchema, watchlistOverviewSchema,
+  eventTypeSchema, newSignalSchema, processResultSchema, projectHistorySchema, relatedProjectsSchema, sourceCheckSchema,
+  sourceRunSchema, splitResultSchema, stateSchema, watchlistImportReportSchema, watchlistOverviewSchema,
   type Candidate, type ChatMessage, type ChatReply, type CollectResult, type CollectedDocument, type DocumentStage,
-  type EventFilters, type EventPage, type EventType, type NewSignal, type ProcessResult, type SourceCheck, type SourceEvent,
-  type SourceEventDetail, type SourceRun, type WatchlistImportReport, type WatchlistOverview, type WorkspaceState,
+  type EventFilters, type EventPage, type EventType, type NewSignal, type ProcessResult, type ProjectHistory, type ProjectPatch,
+  type RelatedProjects, type SourceCheck, type SourceEvent, type SourceEventDetail, type SourceRun, type SplitRequest,
+  type WatchlistImportReport, type WatchlistOverview, type WorkspaceState,
 } from "../domain/models";
 
 export type CandidatePatch = Partial<Pick<Candidate, "status" | "owner" | "nextAction">>;
@@ -31,6 +32,14 @@ export interface InvestmentRepository {
   /** Replaces the whole list with the CSV text; the report names rejected lines, never their content. */
   importWatchlist(text: string): Promise<WatchlistImportReport>;
   clearWatchlist(): Promise<{ removed: number }>;
+  /** Investment project: history, related projects and events, and the analyst's decisions. */
+  projectHistory(id: string): Promise<ProjectHistory>;
+  related(id: string): Promise<RelatedProjects>;
+  updateProject(id: string, patch: ProjectPatch): Promise<Candidate>;
+  mergeInto(id: string, otherId: string, reason?: string): Promise<Candidate>;
+  split(id: string, request: SplitRequest): Promise<{ source: Candidate; target: Candidate }>;
+  linkEvent(eventId: number, candidateId: string, options?: { reason?: string; sameOrganization?: boolean }): Promise<Candidate>;
+  unlinkEvent(eventId: number, candidateId: string, reason?: string): Promise<Candidate>;
   subscribe(listener: () => void): () => void;
 }
 
@@ -118,6 +127,28 @@ export class HttpInvestmentRepository implements InvestmentRepository {
   }
   clearWatchlist() {
     return this.request("/watchlist", z.object({ removed: z.number() }), "DELETE");
+  }
+  projectHistory(id: string) {
+    return this.request(`/candidates/${encodeURIComponent(id)}/history`, projectHistorySchema);
+  }
+  related(id: string) {
+    return this.request(`/candidates/${encodeURIComponent(id)}/related`, relatedProjectsSchema);
+  }
+  updateProject(id: string, patch: ProjectPatch) {
+    return this.request(`/candidates/${encodeURIComponent(id)}/project`, candidateSchema, "PATCH", patch);
+  }
+  mergeInto(id: string, otherId: string, reason?: string) {
+    return this.request(`/candidates/${encodeURIComponent(id)}/merge`, candidateSchema, "POST", { otherId, ...(reason ? { reason } : {}) });
+  }
+  split(id: string, request: SplitRequest) {
+    return this.request(`/candidates/${encodeURIComponent(id)}/split`, splitResultSchema, "POST", request);
+  }
+  linkEvent(eventId: number, candidateId: string, options: { reason?: string; sameOrganization?: boolean } = {}) {
+    return this.request(`/events/${encodeURIComponent(String(eventId))}/link`, candidateSchema, "POST", { candidateId, ...options });
+  }
+  unlinkEvent(eventId: number, candidateId: string, reason?: string) {
+    const query = reason ? `?reason=${encodeURIComponent(reason)}` : "";
+    return this.request(`/events/${encodeURIComponent(String(eventId))}/link/${encodeURIComponent(candidateId)}${query}`, candidateSchema, "DELETE");
   }
   subscribe(listener: () => void) {
     // Shared state refreshes without requiring a WebSocket or extra container.
