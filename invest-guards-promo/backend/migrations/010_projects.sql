@@ -95,6 +95,21 @@ FROM (SELECT source_id, source_company_id, min(inn) AS inn FROM source_events
       GROUP BY source_id, source_company_id HAVING count(DISTINCT inn) = 1) s
 JOIN organizations o ON o.inn = s.inn
 ON CONFLICT DO NOTHING;
+-- An OGRN or employer id seen with two INNs is stored as not trusted (as organizations.register does at run time),
+-- so the first event after the migration cannot confirm it for one of them
+INSERT INTO organization_identifiers (scheme, value, organization_id, verified, source, note)
+SELECT 'ogrn', s.ogrn, o.id, false, 'migration', 'Значение пришло с разными ИНН: сопоставление отключено до решения аналитика'
+FROM (SELECT ogrn, min(inn) AS inn FROM source_events WHERE inn IS NOT NULL AND ogrn IS NOT NULL
+      GROUP BY ogrn HAVING count(DISTINCT inn) > 1) s
+JOIN organizations o ON o.inn = s.inn
+ON CONFLICT DO NOTHING;
+INSERT INTO organization_identifiers (scheme, value, organization_id, verified, source, note)
+SELECT s.source_id, s.source_company_id, o.id, false, 'migration', 'Значение пришло с разными ИНН: сопоставление отключено до решения аналитика'
+FROM (SELECT source_id, source_company_id, min(inn) AS inn FROM source_events
+      WHERE inn IS NOT NULL AND source_company_id IS NOT NULL AND source_id NOT IN ('hiring-signals', 'inn', 'ogrn')
+      GROUP BY source_id, source_company_id HAVING count(DISTINCT inn) > 1) s
+JOIN organizations o ON o.inn = s.inn
+ON CONFLICT DO NOTHING;
 UPDATE source_events e SET organization_id = o.id FROM organizations o WHERE o.inn = e.inn AND e.organization_id IS NULL;
 INSERT INTO organization_names (organization_id, name, source)
 SELECT DISTINCT ON (o.id, e.company_name) o.id, e.company_name, e.source_id

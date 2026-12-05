@@ -41,6 +41,7 @@ export function splitPlan(
   selected: Set<string>,
   reason = "",
   targetId?: string,
+  city = "",
 ): { request: SplitRequest | null; problem: string | null } {
   const chosen = timeline.filter((item) => {
     const key = selectionKey(item);
@@ -56,10 +57,12 @@ export function splitPlan(
   };
   if (reason.trim()) request.reason = reason.trim();
   if (targetId) request.targetId = targetId;
+  else if (city.trim()) request.city = city.trim();
   return { request, problem: null };
 }
 
 export interface ProjectForm {
+  city: string;
   inn: string;
   projectType: string;
   objectName: string;
@@ -69,9 +72,13 @@ export interface ProjectForm {
   reason: string;
 }
 
-export function projectForm(candidate: Pick<Candidate, "inn" | "stage" | "project">): ProjectForm {
+/** Placeholder the backend stores when the municipality is not known. */
+export const UNKNOWN_CITY = "Не указан";
+
+export function projectForm(candidate: Pick<Candidate, "city" | "inn" | "stage" | "project">): ProjectForm {
   const project: ProjectInfo = candidate.project ?? { projectType: null, objectName: null, addresses: [], cadastralNumbers: [] };
   return {
+    city: candidate.city === UNKNOWN_CITY ? "" : candidate.city,
     inn: candidate.inn ?? "",
     projectType: project.projectType ?? "",
     objectName: project.objectName ?? "",
@@ -86,11 +93,12 @@ const sameList = (a: string[], b: string[]) => a.length === b.length && a.every(
 
 /** Only what changed, as the API expects; a problem instead when a value would be refused. */
 export function projectPatch(
-  candidate: Pick<Candidate, "inn" | "stage" | "project">,
+  candidate: Pick<Candidate, "city" | "inn" | "stage" | "project">,
   form: ProjectForm,
 ): { patch: ProjectPatch | null; problem: string | null } {
   const before = projectForm(candidate);
   const patch: ProjectPatch = {};
+  if (form.city.trim() !== before.city) patch.city = form.city.trim();
   const inn = form.inn.trim();
   if (inn !== before.inn) {
     if (!INN_RE.test(inn)) return { patch: null, problem: "ИНН — 10 или 12 цифр." };
@@ -121,13 +129,17 @@ export interface MergeOption {
   reason: string;
 }
 
-/** Cards that can be merged into this one: other projects of the organisation first, then same-name cards. */
-export function mergeOptions(candidate: Pick<Candidate, "id">, related: RelatedProjects | null): MergeOption[] {
+/**
+ * Cards that can be merged into this one: other projects of the organisation first, then same-name cards. A card with
+ * another INN is another legal entity: the API refuses such a merge, so it is not offered.
+ */
+export function mergeOptions(candidate: Pick<Candidate, "id" | "inn">, related: RelatedProjects | null): MergeOption[] {
   if (!related) return [];
   const seen = new Set([candidate.id]);
   const result: MergeOption[] = [];
   for (const project of [...related.projects, ...related.nameMatches]) {
     if (seen.has(project.id) || project.status === "exported") continue;
+    if (candidate.inn && project.inn && project.inn !== candidate.inn) continue;
     seen.add(project.id);
     result.push({ id: project.id, label: `${project.id} · ${project.company} · ${project.city}`, reason: project.reason });
   }
@@ -171,8 +183,9 @@ export function dayLabel(iso: string | null): string {
   return Number.isNaN(moment.getTime()) ? iso : moment.toLocaleDateString("ru", { day: "numeric", month: "short", year: "numeric" });
 }
 
-/** Why the stage is what it is: the latest stage change, if any. */
-export function stageReason(history: Pick<ProjectHistory, "stageChanges"> | null): string | null {
-  const last = history?.stageChanges.at(-1);
+/** Why the stage is what it is: the latest move of this card to its current stage (a merged card's moves do not count). */
+export function stageReason(history: Pick<ProjectHistory, "id" | "stage" | "stageChanges"> | null): string | null {
+  if (!history) return null;
+  const last = [...history.stageChanges].reverse().find((entry) => entry.cardId === history.id && entry.toValue === history.stage);
   return last ? last.reason ?? `${last.fromValue ?? "—"} → ${last.toValue ?? "—"}` : null;
 }

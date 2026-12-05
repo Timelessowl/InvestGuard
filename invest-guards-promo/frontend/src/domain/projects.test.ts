@@ -5,7 +5,7 @@ import {
 } from "./projects";
 import type { RelatedProjects } from "./models";
 
-const card = { id: "INV-0300", inn: null, stage: "Анонс", project: null };
+const card = { id: "INV-0300", city: "Ревда", inn: null, stage: "Анонс", project: null };
 const item = (eventId: number | null, url: string | null = null) => ({ eventId, url });
 
 describe("project helpers", () => {
@@ -23,6 +23,9 @@ describe("project helpers", () => {
     expect(splitPlan(timeline, new Set()).problem).toMatch(/Отметьте/);
     const plan = splitPlan(timeline, new Set(["event:2", "url:https://e1.ru/1"]), "  Склад  ", "INV-0301");
     expect(plan.request).toEqual({ eventIds: [2], evidenceUrls: ["https://e1.ru/1"], reason: "Склад", targetId: "INV-0301" });
+    // The municipality is for a new card only; an existing card keeps its own.
+    expect(splitPlan(timeline, new Set(["event:2"]), "", undefined, " Серов ").request).toEqual({ eventIds: [2], evidenceUrls: [], city: "Серов" });
+    expect(splitPlan(timeline, new Set(["event:2"]), "", "INV-0301", "Серов").request?.city).toBeUndefined();
     const everything = splitPlan([item(1), item(2)], new Set(["event:1", "event:2"]));
     expect(everything.request).toBeNull();
     expect(everything.problem).toMatch(/ничего не останется/);
@@ -40,14 +43,23 @@ describe("project helpers", () => {
       cadastralNumbers: [] } };
     expect(projectForm(withProject).addresses).toBe("г. Ревда, ул. Тестовая, 1");
     expect(projectPatch(withProject, { ...projectForm(withProject), projectType: "" }).patch).toEqual({ projectType: "" });
+    expect(projectPatch(card, { ...form, city: " Серов " }).patch).toEqual({ city: "Серов" });
+    const unknown = { ...card, city: "Не указан" };
+    expect(projectForm(unknown).city).toBe("");
+    expect(projectPatch(unknown, projectForm(unknown)).problem).toBe("Изменений нет.");
   });
-  it("offers merge candidates without the card itself and exported ones", () => {
-    const project = (id: string, status = "new") => ({ id, company: "Тест", city: "Ревда", stage: "Анонс", status, inn: null,
-      projectType: null, events: 0, reason: "Тот же ИНН" });
+  it("offers merge candidates without the card itself, exported ones and other legal entities", () => {
+    const project = (id: string, status = "new", inn: string | null = null) => ({ id, company: "Тест", city: "Ревда", stage: "Анонс", status,
+      inn, projectType: null, events: 0, reason: "Тот же ИНН" });
     const related: RelatedProjects = { organization: null, projects: [project("INV-0301"), project("INV-0302", "exported")],
       nameMatches: [project("INV-0301"), project("INV-0300"), project("INV-0303")], events: [] };
     expect(mergeOptions(card, related).map((option) => option.id)).toEqual(["INV-0301", "INV-0303"]);
     expect(mergeOptions(card, null)).toEqual([]);
+    // Same name, another INN: the API refuses the merge, so the button is not offered; a card without an INN still is.
+    const withInn = { ...card, inn: "0000001011" };
+    const names: RelatedProjects = { organization: null, projects: [project("INV-0301", "new", "0000001011")],
+      nameMatches: [project("INV-0304", "new", "0000002029"), project("INV-0305")], events: [] };
+    expect(mergeOptions(withInn, names).map((option) => option.id)).toEqual(["INV-0301", "INV-0305"]);
   });
   it("normalises typed card numbers", () => {
     expect(normalizeCardId(" inv-0254 ")).toBe("INV-0254");
@@ -71,8 +83,14 @@ describe("project helpers", () => {
     expect(stageReason(null)).toBeNull();
     const entry = { id: 1, cardId: "INV-0300", at: "", actor: "system", action: "stage", title: "Стадия", eventId: null, otherId: null,
       eventTitle: null };
-    expect(stageReason({ stageChanges: [{ ...entry, fromValue: "Анонс", toValue: "Подготовка", reason: "Событие «Участок»" }] }))
+    const own = { id: "INV-0300", stage: "Подготовка" };
+    expect(stageReason({ ...own, stageChanges: [{ ...entry, fromValue: "Анонс", toValue: "Подготовка", reason: "Событие «Участок»" }] }))
       .toBe("Событие «Участок»");
-    expect(stageReason({ stageChanges: [{ ...entry, fromValue: "Анонс", toValue: "Подготовка", reason: null }] })).toBe("Анонс → Подготовка");
+    expect(stageReason({ ...own, stageChanges: [{ ...entry, fromValue: "Анонс", toValue: "Подготовка", reason: null }] })).toBe("Анонс → Подготовка");
+    // A merged card's later move is its own story: the reason is the move of this card to its current stage.
+    const merged = { ...entry, cardId: "INV-0301", fromValue: "Анонс", toValue: "Проектирование", reason: "Участок в Серове" };
+    expect(stageReason({ ...own, stageChanges: [{ ...entry, fromValue: "Анонс", toValue: "Подготовка", reason: "Своё" }, merged] }))
+      .toBe("Своё");
+    expect(stageReason({ ...own, stageChanges: [merged] })).toBeNull();
   });
 });

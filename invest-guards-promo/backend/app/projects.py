@@ -13,7 +13,7 @@ from .database import (CandidateEventRecord, CandidateEventVetoRecord, Candidate
                        EventRecord, SourceRecord, insert_candidate)
 from .events import escape_like, event_out, folded, links_for, listed, norm_text, type_index
 from .focus import valid_inn
-from .geo import canonical_municipality, lookup
+from .geo import MUNICIPALITIES, canonical_municipality, lookup
 from .pipeline import attach_evidence, detach_evidence
 from .schemas import CADASTRAL_PATTERN, Candidate, Evidence, ProjectInfo
 from .service import Conflict, NotFound, candidate_number
@@ -67,30 +67,71 @@ def set_project(record, project):
     record.updated_at = now()
 
 
-def site_match(payload, event):
-    """'кадастровый номер' or 'адрес' when the event is on a known site of the project."""
+TOWN_WORDS = [norm_text(name).split() for name in MUNICIPALITIES]
+
+
+def known_town(place):
+    """Municipality of an event when it is in the regional reference, else None."""
+    return place if place and canonical_municipality(place) == place else None
+
+
+def card_town(payload):
+    return canonical_municipality(payload.get('city'))
+
+
+def names_town(address):
+    words = norm_text(address).split()
+    return any(words[i:i + len(town)] == town for town in TOWN_WORDS for i in range(len(words) - len(town) + 1))
+
+
+def localized(address, town):
+    """The address with its municipality in front when the text names none: «ул. Ленина, 1» is a site only within a town."""
+    address = (address or '').strip()
+    return f'{town}, {address}' if address and town and not names_town(address) else address
+
+
+def site_key(address, town=None):
+    """Address key within its municipality; None when the address is too vague to tell a site."""
+    return address_key(localized(address, town)) if address_key(address) else None
+
+
+def project_sites(payload):
     project = payload.get('project') or {}
-    if event.cadastral_number and cadastral_key(event.cadastral_number) in {cadastral_key(c) for c in project.get('cadastralNumbers') or []}:
+    town = card_town(payload)
+    return ({cadastral_key(c) for c in project.get('cadastralNumbers') or []},
+            {k for k in (site_key(a, town) for a in project.get('addresses') or []) if k})
+
+
+def site_match(payload, event):
+    """'кадастровый номер' or 'адрес' when the event is on a known site of the project. A plot number is unique in the
+    region; an address is compared within its municipality."""
+    numbers, keys = project_sites(payload)
+    if event.cadastral_number and cadastral_key(event.cadastral_number) in numbers:
         return 'кадастровый номер'
-    key = address_key(event.address)
-    if key and key in {address_key(a) for a in project.get('addresses') or []}:
+    key = site_key(event.address, known_town(event.municipality))
+    if key and key in keys:
         return 'адрес'
     return None
 
 
 def site_differs(payload, event):
     """The project has known plots or addresses and the event names others: maybe another site of the company."""
-    project = payload.get('project') or {}
-    numbers = {cadastral_key(c) for c in project.get('cadastralNumbers') or []}
+    numbers, keys = project_sites(payload)
     if event.cadastral_number and numbers and cadastral_key(event.cadastral_number) not in numbers:
         return True
-    keys = {k for k in (address_key(a) for a in project.get('addresses') or []) if k}
-    key = address_key(event.address)
+    key = site_key(event.address, known_town(event.municipality))
     return bool(key and keys and key not in keys)
 
 
+def object_match(payload, event):
+    """The project's object name is in the event title or address as whole words («Литейный цех»)."""
+    name = norm_text((payload.get('project') or {}).get('objectName'))
+    return len(name) >= 4 and f' {name} ' in f' {norm_text(event.title)} {norm_text(event.address)} '
+
+
 def remember_site(record, event):
-    """A confirmed event adds its plot and address to the project; later events there match it by site."""
+    """A confirmed event adds its plot and address to the project; later events there match it by site. The address is
+    kept with its municipality, so it keeps its meaning after a merge with a card in another town."""
     project = project_dict(record.payload)
     numbers, addresses = list(project.get('cadastralNumbers') or []), list(project.get('addresses') or [])
     changed = False
@@ -98,9 +139,10 @@ def remember_site(record, event):
     if CADASTRAL_RE.match(number) and number not in {cadastral_key(c) for c in numbers} and len(numbers) < MAX_SITES:
         numbers.append(number)
         changed = True
-    key = address_key(event.address)
-    if key and key not in {address_key(a) for a in addresses} and len(addresses) < MAX_SITES:
-        addresses.append(event.address.strip()[:500])
+    town = known_town(event.municipality)
+    key = site_key(event.address, town)
+    if key and key not in project_sites(record.payload)[1] and len(addresses) < MAX_SITES:
+        addresses.append(localized(event.address, town)[:500])
         changed = True
     if changed:
         set_project(record, {**project, 'cadastralNumbers': numbers, 'addresses': addresses})
@@ -190,19 +232,41 @@ def strong_links(db, event_id):
         CandidateEventRecord.event_id == event_id, CandidateEventRecord.confidence != 'manual_review')))
 
 
+def rule_cards(db, event_id, keep):
+    """Cards the rules linked the event to (confirmed or probable), other than `keep`."""
+    return set(db.scalars(select(CandidateEventRecord.candidate_number).where(
+        CandidateEventRecord.event_id == event_id, CandidateEventRecord.linked_by == 'rule',
+        CandidateEventRecord.confidence != 'manual_review', CandidateEventRecord.candidate_number != keep)))
+
+
+def take_over(db, event, number, actor):
+    """The analyst placed the event in card `number`: rule links and suggestions for other cards go, the evidence leaves
+    those cards and their history says why. Other analyst links stay: one event may support two projects."""
+    rows = db.execute(delete(CandidateEventRecord).where(
+        CandidateEventRecord.event_id == event.id, CandidateEventRecord.linked_by == 'rule', CandidateEventRecord.candidate_number != number)
+        .returning(CandidateEventRecord.candidate_number, CandidateEventRecord.confidence)).all()
+    strong = {other: confidence for other, confidence in rows if confidence != 'manual_review'}
+    if not strong:
+        return
+    for record in lock_cards(db, *sorted(strong)):
+        detach_evidence(record, event.id)
+        history.record(db, record.number, 'event_unlinked', actor, strong[record.number], None,
+                       f'Аналитик связал событие с {card_id(number)}', event.id)
+
+
 def link_event(db, event_id, candidate_id, reason=None, same_organization=False, actor='analyst'):
-    """The analyst confirms that the event belongs to the project; rule suggestions for other cards are dropped."""
+    """The analyst confirms that the event belongs to the project; rule links and suggestions for other cards are dropped."""
     event = lock_event(db, event_id)
-    record = active(lock_cards(db, candidate_number(candidate_id))[0])
+    number = candidate_number(candidate_id)
+    numbers = sorted({number} | rule_cards(db, event.id, number))
+    record = active(dict(zip(numbers, lock_cards(db, *numbers)))[number])
     note = reason or 'Связано аналитиком'
     if same_organization:
         remember_identity(db, record, event)
     previous = db.get(CandidateEventRecord, (record.number, event.id))
     before = previous.confidence if previous else None
     put_link(db, record.number, event.id, 'confirmed', 'analyst', note)
-    db.execute(delete(CandidateEventRecord).where(CandidateEventRecord.event_id == event.id, CandidateEventRecord.linked_by == 'rule',
-                                                  CandidateEventRecord.confidence == 'manual_review',
-                                                  CandidateEventRecord.candidate_number != record.number))
+    take_over(db, event, record.number, actor)
     db.execute(delete(CandidateEventVetoRecord).where(CandidateEventVetoRecord.candidate_number == record.number,
                                                       CandidateEventVetoRecord.event_id == event.id))
     types, sources = reference(db)
@@ -226,6 +290,8 @@ def remember_identity(db, record, event):
     keys = ([('ogrn', event.ogrn)] if event.ogrn else []) + ([organizations.external_key(event)] if organizations.external_key(event) else [])
     for scheme, value in keys:
         organizations.confirm_identifier(db, org, scheme, value)
+        # Other events of this employer waiting for an identity are evaluated again, as after POST .../identifiers.
+        organizations.wake_identified(db, scheme, value)
     organizations.remember_name(db, org.id, event.company_name, event.source_id)
     event.organization_id = org.id
 
@@ -251,8 +317,9 @@ def unlink_event(db, event_id, candidate_id, reason=None, actor='analyst'):
     return card_id(record.number)
 
 
-def review_event(db, event_id, action, reason=None, actor='analyst'):
-    """ignore — hide the event; relink — let the rules decide again; new_card — the event starts a project of its own."""
+def review_event(db, event_id, action, reason=None, actor='analyst', focus=None):
+    """ignore — hide the event; relink — let the rules decide again; new_card — the event starts a project of its own
+    (it leaves the cards the rules put it in; with an INN the card is checked in Focus like any event card)."""
     event = lock_event(db, event_id)
     if action == 'relink':
         event.processing_status, event.processing_reason, event.attempts = 'new', None, 0
@@ -271,13 +338,12 @@ def review_event(db, event_id, action, reason=None, actor='analyst'):
     inn = identity.inn if identity else None
     if not inn and not event.company_name:
         raise Conflict('В событии нет ни ИНН, ни названия компании: карточку не из чего создать.')
-    linker = Linker(db)
-    place = event.municipality if event.municipality and canonical_municipality(event.municipality) == event.municipality else None
-    record = linker.create_card([event], place, inn, reason=f'Проект создан аналитиком из события #{event.id}', actor=actor)
+    linker = Linker(db, focus=focus)
+    record = linker.create_card([event], known_town(event.municipality), inn, reason=f'Проект создан аналитиком из события #{event.id}',
+                                actor=actor)
     note = reason or 'Отдельный проект'
     put_link(db, record.number, event.id, 'confirmed', 'analyst', note)
-    db.execute(delete(CandidateEventRecord).where(CandidateEventRecord.event_id == event.id, CandidateEventRecord.linked_by == 'rule',
-                                                  CandidateEventRecord.confidence == 'manual_review'))
+    take_over(db, event, record.number, actor)
     confirm(db, record, event, linker.types, linker.sources, 'новый проект', actor)
     history.record(db, record.number, 'event_linked', actor, None, 'confirmed', note, event.id)
     event.processing_status, event.processing_reason, event.processed_at = 'linked', f'Создана карточка {card_id(record.number)}', now()
@@ -333,8 +399,15 @@ def merge(db, target_id, other_id, reason=None, actor='analyst'):
     for link in db.scalars(select(CandidateEventRecord).where(CandidateEventRecord.candidate_number == other.number)
                            .order_by(CandidateEventRecord.event_id)).all():
         moved.append(link.event_id)
-        if link.event_id not in mine or CONFIDENCE_RANK[link.confidence] > CONFIDENCE_RANK[mine[link.event_id]]:
-            put_link(db, target.number, link.event_id, link.confidence, link.linked_by, f'Из {card_id(other.number)}: {link.reason or ""}'[:500])
+        ours = mine.get(link.event_id)
+        if link.confidence == 'manual_review':
+            # Only a suggestion there: it moves as one, and the target's own link stays as it is.
+            if ours is None:
+                put_link(db, target.number, link.event_id, 'manual_review', link.linked_by, f'Из {card_id(other.number)}: {link.reason or ""}'[:500])
+            continue
+        # The analyst's merge places the event in this project: a new version of it must not let the rules take it back.
+        confidence = link.confidence if ours is None or CONFIDENCE_RANK[link.confidence] > CONFIDENCE_RANK[ours] else ours
+        put_link(db, target.number, link.event_id, confidence, 'analyst', f'Объединение с {card_id(other.number)}: {note}'[:500])
     db.execute(delete(CandidateEventRecord).where(CandidateEventRecord.candidate_number == other.number))
     # The merge is the later decision: the target's vetoes on moved events go, the other card's vetoes now apply here.
     if moved:
@@ -357,10 +430,13 @@ def merge(db, target_id, other_id, reason=None, actor='analyst'):
     if payload.get('amount') in (None, '', 'Не указано') and theirs.get('amount') not in (None, '', 'Не указано'):
         payload['amount'] = theirs['amount']
     project, other_project = project_dict(payload), project_dict(theirs)
+    # Addresses of the other card keep their municipality: «ул. Ленина, 1» in Серов stays in Серов.
+    town, their_town = card_town(payload), card_town(theirs)
     project = {**project, 'projectType': project.get('projectType') or other_project.get('projectType'),
                'objectName': project.get('objectName') or other_project.get('objectName'),
                'cadastralNumbers': union(project.get('cadastralNumbers'), other_project.get('cadastralNumbers'), cadastral_key),
-               'addresses': union(project.get('addresses'), other_project.get('addresses'), address_key)}
+               'addresses': union(project.get('addresses'), [localized(a, their_town) for a in other_project.get('addresses') or []],
+                                  lambda address: site_key(address, town))}
     payload['project'] = ProjectInfo.model_validate(project).model_dump()
     target.payload, target.updated_at = payload, now()
     their_rank, our_rank = stage_rank(theirs.get('stage')), stage_rank(payload.get('stage'))
@@ -378,11 +454,12 @@ def merge(db, target_id, other_id, reason=None, actor='analyst'):
     return card_id(target.number)
 
 
-def new_project(db, source, events, evidence, types, reason, actor):
-    """Card for a project split off another one: same company, its own site and evidence."""
+def new_project(db, source, events, evidence, types, reason, actor, city=None, places=()):
+    """Card for a project split off another one: same company, its own site and evidence. The municipality is the
+    analyst's, else the only one of the moved events and news, else the original card's."""
     original = Candidate.model_validate(source.payload)
-    places = {e.municipality for e in events if e.municipality and canonical_municipality(e.municipality) == e.municipality}
-    city = next(iter(places)) if len(places) == 1 else original.city
+    places = {known_town(e.municipality) for e in events} - {None} | set(places)
+    city = city or (next(iter(places)) if len(places) == 1 else original.city)
     stages = [types[e.event_type].stage for e in events if types.get(e.event_type) and types[e.event_type].stage in STAGE_ORDER]
     first = Evidence.model_validate(evidence[0]) if evidence else None
     signal = events[0].title if events else (first.excerpt if first else original.signal)
@@ -414,6 +491,9 @@ def split(db, source_id, request, actor='analyst'):
     target = active(locked[target_number]) if target_number else None
     if target and target.payload.get('inn') and source.payload.get('inn') and target.payload['inn'] != source.payload['inn']:
         raise Conflict('У карточек разные ИНН: события одного юрлица не переносятся в проект другого.')
+    city = municipality(request.city) if request.city else None
+    if city and target:
+        raise Conflict('Муниципалитет указывается только для новой карточки: у существующей он меняется в сведениях о проекте.')
     event_ids, urls = list(dict.fromkeys(request.eventIds)), list(dict.fromkeys(request.evidenceUrls))
     links = {link.event_id: link for link in db.scalars(select(CandidateEventRecord).where(
         CandidateEventRecord.candidate_number == number, CandidateEventRecord.event_id.in_(event_ids or [0])))}
@@ -436,7 +516,10 @@ def split(db, source_id, request, actor='analyst'):
     note = request.reason or 'Другой проект компании'
     created = target is None
     if created:
-        target = new_project(db, source, events, [e.model_dump() for e in moving], types, request.reason, actor)
+        # Moved news name their municipality in the triage answer.
+        places = {canonical_municipality((extraction or {}).get('municipality')) for extraction in db.scalars(
+            select(DocumentRecord.extraction).where(DocumentRecord.candidate_number == number, DocumentRecord.url.in_(urls or [''])))}
+        target = new_project(db, source, events, [e.model_dump() for e in moving], types, request.reason, actor, city, places - {None})
     for event in events:
         db.execute(delete(CandidateEventRecord).where(CandidateEventRecord.candidate_number == number,
                                                       CandidateEventRecord.event_id == event.id))
@@ -470,10 +553,25 @@ def describe_project(project, fields):
     return ', '.join(parts)
 
 
+def municipality(value):
+    """Municipality from the regional reference for an analyst's input; anything else is refused."""
+    found = canonical_municipality(value)
+    if not found:
+        raise Conflict(f'Муниципалитет «{value[:100]}» не найден в справочнике области: укажите город или округ, например «Ревда».')
+    return found
+
+
 def update_project(db, candidate_id, patch, actor='analyst'):
-    """Analyst edits what identifies the project, its INN and stage; every change is kept with its reason."""
+    """Analyst edits what identifies the project, its municipality, INN and stage; every change is kept with its reason."""
     record = active(lock_cards(db, candidate_number(candidate_id))[0])
-    fields = patch.model_fields_set - {'reason', 'inn', 'stage'}
+    fields = patch.model_fields_set - {'reason', 'inn', 'stage', 'city'}
+    if patch.city is not None:
+        # The site is what the rules compare first: a wrong municipality sends the project's events elsewhere.
+        city = municipality(patch.city) if patch.city else 'Не указан'
+        if city != record.payload.get('city'):
+            old = record.payload.get('city')
+            record.payload, record.updated_at = {**record.payload, 'city': city, 'location': lookup(city)}, now()
+            history.record(db, record.number, 'city', actor, old, city, patch.reason or 'Изменено аналитиком')
     project = project_dict(record.payload)
     before = ProjectInfo.model_validate(project).model_dump()
     for field in fields & {'projectType', 'objectName'}:
@@ -564,7 +662,8 @@ def history_view(db, candidate_id):
             'status': payload.get('status', 'new'), 'organization': organizations.brief(organizations.by_inn(db, payload.get('inn'))),
             'project': payload.get('project'), 'firstSeenAt': record.created_at.isoformat(), 'firstEvent': timeline[0] if timeline else None,
             'lastEventDate': max(dates) if dates else None, 'timeline': timeline, 'sources': sorted(sources.values(), key=lambda s: -s['count']),
-            'stageChanges': [c for c in reversed(changes) if c['action'] == 'stage'], 'changes': changes,
+            # Stage moves of this card only: a merged card's moves stay in `changes` but never explain the current stage.
+            'stageChanges': [c for c in reversed(changes) if c['action'] == 'stage' and c['cardId'] == card_id(number)], 'changes': changes,
             'mergedInto': card_id(record.merged_into) if record.merged_into else None, 'mergedFrom': [card_id(n) for n in merged_from]}
 
 
@@ -639,7 +738,7 @@ def related(db, candidate_id):
         out = event_out(event, types, links, flagged)
         elsewhere = [link.id for link in out.candidates if link.id != card_id(number) and link.confidence != 'manual_review']
         if match == 'organization' and elsewhere:
-            reason = f'Событие организации, уже связано с {", ".join(elsewhere)}'
+            reason = f'Событие организации, уже связано с {", ".join(elsewhere)}: при связи здесь связь правил оттуда снимается'
         items.append({'event': out, 'match': match, 'reason': reason})
     return {'organization': organizations.brief(org), 'projects': organizations.card_briefs(db, projects, reasons),
             'nameMatches': organizations.card_briefs(db, name_matches, name_reasons), 'events': items}

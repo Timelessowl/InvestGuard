@@ -180,11 +180,9 @@ def active_cards(db):
 
 
 def place_of(value):
-    """Municipality from the regional reference; a place outside it is compared as written."""
-    value = (value or '').strip()
-    if not value or value == 'Не указан':
-        return None
-    return canonical_municipality(value) or value
+    """Municipality from the regional reference. Anything else («Свердловская область», a district, an empty answer)
+    counts as no place, as in the event linker: it is not a site to tell projects apart."""
+    return canonical_municipality((value or '').strip()) if (value or '').strip() not in ('', 'Не указан') else None
 
 
 def city_of(record):
@@ -213,9 +211,10 @@ def choose(pool, place, signal_type, basis, by_inn):
 def find_candidate(db, company, inn=None, municipality=None, signal_type=None):
     """Card of the same project for a news item.
     Strict (NEWS_MERGE_STRICT=1, default): by the INN when the text gives one, otherwise by the exact normalised name,
-    and only within one municipality; a different INN is a different legal entity. An uncertain case is not merged: the
-    news gets its own card and the likely ones are listed for the analyst. Legacy (0): the first card with the same
-    normalised name, as before projects were introduced."""
+    and only within one municipality; a different INN is a different legal entity. A news item with an INN joins only
+    cards with that INN: a same-name card without an INN is listed, never given the INN on a name match. An uncertain
+    case is not merged: the news gets its own card and the likely ones are listed for the analyst. Legacy (0): the
+    first card with the same normalised name, as before projects were introduced."""
     if not news_strict():
         key = normalize_company(company)
         if len(key) < 3:
@@ -228,8 +227,9 @@ def find_candidate(db, company, inn=None, municipality=None, signal_type=None):
     if inn:
         pool, basis, by_inn = [r for r in cards if r.inn_key == inn], 'ИНН', True
         if not pool:
-            pool = [r for r in cards if not r.inn_key and len(key) >= 3 and name_key(r.payload.get('company', '')) == key]
-            basis, by_inn = 'название (в карточке нет ИНН)', False
+            named = [r for r in cards if not r.inn_key and len(key) >= 3 and name_key(r.payload.get('company', '')) == key]
+            return Match(reason='Совпадает название, но в карточке нет ИНН: та же ли это организация, решает аналитик',
+                         related=named) if named else Match()
     else:
         if len(key) < 3:
             return Match()

@@ -259,7 +259,7 @@ def create_app(database_url=None, llm_transport=None, fetch_transport=None, llm_
         return projects.related(db, candidate_id)
 
     @app.patch('/api/candidates/{candidate_id}/project', response_model=CandidateView,
-               description='Сведения о проекте: ИНН, тип, объект, адреса, кадастровые номера, стадия. Пишется в историю с причиной. '
+               description='Сведения о проекте: муниципалитет, ИНН, тип, объект, адреса, кадастровые номера, стадия. Пишется в историю с причиной. '
                            'Контур.Фокус не вызывается.')
     def candidate_project(candidate_id: str, patch: ProjectPatch, db: Session = Depends(session)):
         return card_view(db, projects.update_project(db, candidate_id, patch))
@@ -292,7 +292,7 @@ def create_app(database_url=None, llm_transport=None, fetch_transport=None, llm_
     @app.post('/api/events/{event_id}/review', response_model=EventDetail,
               description='Решение по событию: ignore — скрыть, relink — проверить правилами заново, new_card — отдельный проект.')
     def event_review(input: EventReviewRequest, event_id: int = Path(ge=1, le=2 ** 63 - 1), db: Session = Depends(session)):
-        projects.review_event(db, event_id, input.action, input.reason)
+        projects.review_event(db, event_id, input.action, input.reason, focus=app.state.focus)
         return events.get_event(db, event_id)
 
     @app.get('/api/organizations', response_model=OrganizationPage,

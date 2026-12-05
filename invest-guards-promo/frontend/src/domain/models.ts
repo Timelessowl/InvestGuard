@@ -497,6 +497,7 @@ export const relatedProjectsSchema = z.object({
 export type RelatedProjects = z.infer<typeof relatedProjectsSchema>;
 export const splitResultSchema = z.object({ source: candidateSchema, target: candidateSchema });
 export interface ProjectPatch {
+  city?: string;
   inn?: string;
   projectType?: string;
   objectName?: string;
@@ -509,6 +510,7 @@ export interface SplitRequest {
   eventIds: number[];
   evidenceUrls: string[];
   targetId?: string;
+  city?: string;
   reason?: string;
 }
 

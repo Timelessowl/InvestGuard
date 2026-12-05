@@ -479,9 +479,11 @@ RelationKind = Literal['group', 'parent', 'successor', 'other']
 
 
 class ProjectPatch(BaseModel):
-    """Analyst edits what identifies the project; an empty string clears a text field."""
+    """Analyst edits what identifies the project; an empty string clears a text field. city is a municipality from the
+    regional reference (an empty string: not known)."""
     model_config = ConfigDict(extra='forbid')
     inn: InnValue | None = None
+    city: Annotated[str, StringConstraints(strip_whitespace=True, max_length=100)] | None = None
     projectType: Annotated[str, StringConstraints(strip_whitespace=True, max_length=120)] | None = None
     objectName: Annotated[str, StringConstraints(strip_whitespace=True, max_length=300)] | None = None
     addresses: list[Annotated[str, StringConstraints(strip_whitespace=True, min_length=3, max_length=500)]] | None = \
@@ -510,6 +512,8 @@ class SplitRequest(BaseModel):
     eventIds: list[Annotated[int, Field(ge=1)]] = Field(default_factory=list, max_length=200)
     evidenceUrls: list[Annotated[str, StringConstraints(max_length=2000)]] = Field(default_factory=list, max_length=200)
     targetId: CardId | None = None
+    # Municipality of the new card; by default the only one of the moved events and news, else the original card's.
+    city: Annotated[str, StringConstraints(strip_whitespace=True, max_length=100)] | None = None
     reason: Reason = None
 
     @model_validator(mode='after')

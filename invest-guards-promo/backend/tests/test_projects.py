@@ -508,12 +508,323 @@ def test_migration_backfills_organisations(database_url):
     initialize(engine)
     with engine.connect() as connection:
         orgs = {row.inn: row for row in connection.execute(text('SELECT id, inn, name FROM organizations'))}
-        identifiers = {(row.scheme, row.value): row.organization_id for row in connection.execute(text('SELECT * FROM organization_identifiers'))}
+        identifiers = {(row.scheme, row.value): (row.organization_id, row.verified)
+                       for row in connection.execute(text('SELECT * FROM organization_identifiers'))}
         unlinked = connection.execute(text('SELECT count(*) FROM source_events WHERE organization_id IS NULL')).scalar()
         names = set(connection.execute(text('SELECT name FROM organization_names WHERE organization_id = :id'), {'id': orgs[inn].id}).scalars())
         stored = connection.execute(text('SELECT payload FROM candidates WHERE number = 1001')).scalar()
     engine.dispose()
     assert set(orgs) == {inn, twice, other} and orgs[twice].name == f'ИНН {twice}'
-    assert identifiers == {('trudvsem', 'emp-1'): orgs[inn].id}, 'an employer id seen with two INNs is not trusted'
+    assert identifiers == {('trudvsem', 'emp-1'): (orgs[inn].id, True), ('trudvsem', 'emp-2'): (orgs[min(twice, other)].id, False)}, \
+        'an employer id seen with two INNs is kept, but not trusted'
     assert unlinked == 0 and names == {'ООО «Тестовый завод»', 'Тестовый завод', card['company']}
     assert stored == card
+
+
+# --- review fixes: decisions that must survive source updates, sites within a town, identities that lose trust ---
+
+def evidence_ids(api, card_id):
+    return {e.get('eventId') for e in api.get(f'/api/candidates/{card_id}').json()['evidence']}
+
+
+def test_merge_survives_source_updates(env):
+    """The merge is the analyst's decision about the events too: new versions of moved events stay in the merged project,
+    and the moved site keeps matching events there."""
+    api, sessions, _ = env
+    inn = make_inn('000001101')
+    push(sessions, 'egrz-test', item('construction_permit', 'Цех в Ревде', inn, 'Ревда'))
+    push(sessions, 'rosseti', item('engineering_connection', 'Сети в Ревде', inn, 'Ревда'))
+    push(sessions, 'torgi-test', item('land_lot_awarded', 'Участок в Серове', inn, 'Серов', address='ул. Ленина, д. 1'))
+    push(sessions, 'rosseti', item('engineering_connection', 'Сети в Серове', inn, 'Серов'))
+    link(api)
+    found = by_title(api)
+    revda, serov = found['Цех в Ревде']['candidates'][0]['id'], found['Участок в Серове']['candidates'][0]['id']
+    assert revda != serov
+    assert api.post(f'/api/candidates/{revda}/merge', json={'otherId': serov, 'reason': 'Один проект: площадка в Серове'}).status_code == 200
+    links = api.get(f'/api/events/{found["Сети в Серове"]["id"]}').json()['links']
+    assert [(l['id'], l['linkedBy']) for l in links] == [(revda, 'analyst')]
+    assert 'Серов, ул. Ленина, д. 1' in api.get(f'/api/candidates/{revda}').json()['project']['addresses']
+
+    push(sessions, 'rosseti', item('engineering_connection', 'Сети в Серове', inn, 'Серов', value=Decimal(1)))
+    push(sessions, 'torgi-test', item('land_lot_awarded', 'Участок в Серове', inn, 'Серов', address='ул. Ленина, д. 1', value=Decimal(4)))
+    link(api)
+    found = by_title(api)
+    for title in ('Сети в Серове', 'Участок в Серове'):
+        assert found[title]['processingStatus'] == 'linked' and found[title]['candidates'] == [{'id': revda, 'confidence': 'confirmed'}]
+    assert {found['Сети в Серове']['id'], found['Участок в Серове']['id']} <= evidence_ids(api, revda)
+    assert [c['id'] for c in cards_of(api, inn)] == [revda], 'the rules do not open the Серов card again'
+    # A new event on the moved site joins the merged project by its address.
+    push(sessions, 'rosseti', item('engineering_capacity_increase', 'Мощность на участке', inn, 'Серов', address='улица Ленина, 1'))
+    link(api)
+    joined = by_title(api)['Мощность на участке']
+    assert joined['candidates'] == [{'id': revda, 'confidence': 'confirmed'}]
+    assert 'адрес' in api.get(f'/api/events/{joined["id"]}').json()['links'][0]['reason']
+
+
+def test_same_street_in_another_town_is_another_site(env):
+    api, sessions, _ = env
+    inn = make_inn('000001102')
+    push(sessions, 'egrz-test', item('construction_permit', 'Цех в Екатеринбурге', inn, 'Екатеринбург', address='ул. Ленина, д. 1'))
+    push(sessions, 'rosseti', item('engineering_connection', 'Сети в Екатеринбурге', inn, 'Екатеринбург'))
+    link(api)
+    card = cards_of(api, inn)[0]
+    assert card['project']['addresses'] == ['Екатеринбург, ул. Ленина, д. 1'], 'the address is kept with its municipality'
+    push(sessions, 'torgi-test', item('land_lot_awarded', 'Участок в Первоуральске', inn, 'Первоуральск', address='улица Ленина, 1'),
+         item('land_lot_awarded', 'Участок у цеха', inn, 'Екатеринбург', address='улица Ленина, 1'))
+    link(api)
+    found = by_title(api)
+    assert found['Участок в Первоуральске']['processingStatus'] == 'review'
+    assert found['Участок в Первоуральске']['candidates'] == [{'id': card['id'], 'confidence': 'manual_review'}], 'another town, not the site'
+    assert found['Участок у цеха']['candidates'] == [{'id': card['id'], 'confidence': 'confirmed'}]
+    assert 'адрес' in api.get(f'/api/events/{found["Участок у цеха"]["id"]}').json()['links'][0]['reason']
+
+
+def test_analyst_decision_takes_the_event_off_rule_cards(env):
+    api, sessions, _ = env
+    inn = make_inn('000001103')
+    set_card(sessions, 'INV-0254', inn=inn, city='Ревда')
+    set_card(sessions, 'INV-0258', inn=inn, city='Серов')
+    push(sessions, 'rosseti', item('engineering_connection', 'Заявка в Ревде', inn, 'Ревда'), item('construction_permit', 'Разрешение в Ревде', inn, 'Ревда'))
+    link(api)
+    found = by_title(api)
+    request, permit = found['Заявка в Ревде']['id'], found['Разрешение в Ревде']['id']
+    assert found['Заявка в Ревде']['candidates'] == [{'id': 'INV-0254', 'confidence': 'probable'}]
+    assert api.post(f'/api/events/{request}/link', json={'candidateId': 'INV-0258', 'reason': 'Это проект в Серове'}).status_code == 200
+    assert by_title(api)['Заявка в Ревде']['candidates'] == [{'id': 'INV-0258', 'confidence': 'confirmed'}], 'moved, not added'
+    assert request not in evidence_ids(api, 'INV-0254')
+    unlinked = changes(api, 'INV-0254', 'event_unlinked')[0]
+    assert (unlinked['fromValue'], unlinked['actor'], unlinked['eventId']) == ('probable', 'analyst', request) and 'INV-0258' in unlinked['reason']
+    # A new project from an event the rules put elsewhere: the event leaves that card.
+    created = api.post(f'/api/events/{permit}/review', json={'action': 'new_card', 'reason': 'Второй цех'}).json()
+    assert [(l['linkedBy'], l['confidence']) for l in created['links']] == [('analyst', 'confirmed')]
+    assert created['links'][0]['id'] not in ('INV-0254', 'INV-0258') and permit not in evidence_ids(api, 'INV-0254')
+
+
+def test_detached_event_stays_in_review_until_another_card(env):
+    """The veto is about one card: a new version of a detached event stays in review instead of waiting forever, and
+    once the company has another card there the event is offered to it."""
+    api, sessions, _ = env
+    inn = make_inn('000001104')
+    push(sessions, 'egrz-test', item('construction_permit', 'Разрешение на цех', inn, 'Ревда'))
+    push(sessions, 'rosseti', item('engineering_connection', 'Заявка на 2 МВт', inn, 'Ревда'))
+    link(api)
+    found = by_title(api)
+    card, request = found['Разрешение на цех']['candidates'][0]['id'], found['Заявка на 2 МВт']['id']
+    assert api.delete(f'/api/events/{request}/link/{card}', params={'reason': 'Соседний цех'}).status_code == 200
+    push(sessions, 'rosseti', item('engineering_connection', 'Заявка на 2 МВт', inn, 'Ревда', value=Decimal(2)))
+    link(api)
+    detached = by_title(api)['Заявка на 2 МВт']
+    assert detached['processingStatus'] == 'review' and detached['candidates'] == []
+    assert 'Отделено аналитиком' in detached['processingReason']
+    assert link(api)['woken'] == 0, 'no other card: nothing to wake it for'
+    # The analyst opens the company's second project in Ревда from another event.
+    push(sessions, 'torgi-test', item('land_lot_awarded', 'Участок под второй цех', inn, 'Ревда'))
+    link(api)
+    second = api.post(f'/api/events/{by_title(api)["Участок под второй цех"]["id"]}/review', json={'action': 'new_card'}).json()['links'][0]['id']
+    assert link(api)['woken'] == 1
+    assert by_title(api)['Заявка на 2 МВт']['candidates'] == [{'id': second, 'confidence': 'probable'}], 'never back to the vetoed card'
+
+
+def test_identifier_that_lost_trust_releases_events(env):
+    """An employer id came with a second INN: events known only by it lose the organisation, rule links by it go, and
+    they no longer count for a new project of that organisation."""
+    api, sessions, _ = env
+    a, b = make_inn('000001105'), make_inn('000001106')
+    set_card(sessions, 'INV-0254', inn=a, city='Ревда')
+    push(sessions, 'trudvsem', item('vacancy_opened', 'Вакансия A', a, 'Ревда', source_company_id='emp-5'))
+    link(api)
+    key = {'employerKey': 'trudvsem:emp-5'}
+    push(sessions, 'hiring-signals', item('vacancy_mass_hiring', 'Найм emp-5', None, 'Ревда', raw=key),
+         item('vacancy_growth', 'Найм emp-5 в Серове', None, 'Серов', raw=key))
+    link(api)
+    hiring = by_title(api)['Найм emp-5']
+    assert hiring['candidates'] == [{'id': 'INV-0254', 'confidence': 'confirmed'}] and hiring['id'] in evidence_ids(api, 'INV-0254')
+    push(sessions, 'trudvsem', item('vacancy_opened', 'Вакансия B', b, 'Ревда', source_company_id='emp-5', company='ООО «Другой завод»'))
+    link(api)
+    link(api)
+    found = by_title(api)
+    for title in ('Найм emp-5', 'Найм emp-5 в Серове'):
+        assert found[title]['processingStatus'] == 'review' and found[title]['candidates'] == []
+        assert 'известен только по ID' in found[title]['processingReason']
+    assert hiring['id'] not in evidence_ids(api, 'INV-0254')
+    assert changes(api, 'INV-0254', 'event_unlinked')[0]['eventId'] == hiring['id']
+    # A permit of A in Серов alone is one category: the released hiring signal does not make it a project.
+    push(sessions, 'egrz-test', item('construction_permit', 'Разрешение A в Серове', a, 'Серов'))
+    link(api)
+    assert [c['city'] for c in cards_of(api, a)] == ['Ревда']
+    assert by_title(api)['Найм emp-5 в Серове']['candidates'] == []
+
+
+def test_same_organisation_link_rechecks_the_employer_events(env):
+    api, sessions, _ = env
+    inn = make_inn('000001107')
+    set_card(sessions, 'INV-0254', inn=inn, company=COMPANY, city='Ревда')
+    key = {'employerKey': 'trudvsem:emp-77'}
+    push(sessions, 'hiring-signals', item('vacancy_mass_hiring', 'Найм 1', None, 'Ревда', raw=key), item('vacancy_growth', 'Найм 2', None, 'Ревда', raw=key))
+    link(api)
+    first = by_title(api)['Найм 1']['id']
+    linked = api.post(f'/api/events/{first}/link', json={'candidateId': 'INV-0254', 'sameOrganization': True})
+    assert linked.status_code == 200
+    link(api)
+    assert by_title(api)['Найм 2']['candidates'] == [{'id': 'INV-0254', 'confidence': 'confirmed'}]
+    assert by_title(api)['Найм 1']['processingStatus'] == 'linked'
+
+
+def test_stage_changes_are_the_card_own(env):
+    api, sessions, _ = env
+    inn = make_inn('000001108')
+    set_card(sessions, 'INV-0254', inn=inn, city='Ревда')
+    set_card(sessions, 'INV-0258', inn=inn, city='Серов')
+    api.patch('/api/candidates/INV-0254/project', json={'stage': 'Строительство', 'reason': 'Получено разрешение'})
+    api.patch('/api/candidates/INV-0258/project', json={'stage': 'Подготовка', 'reason': 'Подобран участок в Серове'})
+    assert api.post('/api/candidates/INV-0254/merge', json={'otherId': 'INV-0258'}).status_code == 200
+    project = api.get('/api/candidates/INV-0254/history').json()
+    assert [(c['cardId'], c['toValue'], c['reason']) for c in project['stageChanges']] == [('INV-0254', 'Строительство', 'Получено разрешение')]
+    assert ('INV-0258', 'Подготовка') in {(c['cardId'], c['toValue']) for c in project['changes'] if c['action'] == 'stage'}, 'still in the journal'
+
+
+class FocusClientStub:
+    """Stands in for FocusClient itself (not its transport), so the linker's own INN guard is what is tested."""
+    settings = type('Settings', (), {'configured': True})()
+
+    def __init__(self):
+        self.calls = []
+
+    def check(self, inn):
+        self.calls.append(inn)
+        return {'inn': inn}
+
+
+def test_focus_is_never_asked_without_an_inn(env, monkeypatch):
+    from app.database import CandidateRecord
+    from app.linking import Linker
+    api, sessions, focus = env
+    monkeypatch.setenv('FOCUS_AUTO_CHECK_EVENTS', '1')
+    inn = make_inn('000001109')
+    stub = FocusClientStub()
+    with sessions() as db:
+        record = db.get(CandidateRecord, 254)
+        linker = Linker(db, focus=stub)
+        linker.check_focus(record)
+        assert stub.calls == [] and not record.payload.get('risk'), 'a card without an INN is never checked'
+        record.payload = {**record.payload, 'inn': inn}
+        linker.check_focus(record)
+        assert stub.calls == [inn] and record.payload['risk'] == {'inn': inn}, 'the control case: with an INN it is'
+        db.rollback()
+    # A project the analyst opens from an event with an INN is checked like any event card.
+    other = make_inn('000001110')
+    push(sessions, 'rosseti', item('engineering_connection', 'Заявка', other, 'Ревда'))
+    link(api)
+    assert api.post(f'/api/events/{by_title(api)["Заявка"]["id"]}/review', json={'action': 'new_card'}).status_code == 200
+    assert set(focus.requests) == {other}
+
+
+def test_object_name_and_unknown_municipality(env):
+    """Several projects of a company in one town: the object name in the event picks one (probable). A card without a
+    municipality and an event with one: only the INN matched, the analyst decides."""
+    api, sessions, _ = env
+    inn, other = make_inn('000001111'), make_inn('000001112')
+    set_card(sessions, 'INV-0254', inn=inn, city='Ревда', project={'objectName': 'Склад готовой продукции'})
+    set_card(sessions, 'INV-0249', inn=inn, city='Ревда', project={'objectName': 'Литейный цех'})
+    set_card(sessions, 'INV-0261', inn=other, city='Свердловская область')
+    push(sessions, 'egrz-test', item('construction_permit', 'Разрешение на строительство: Литейный цех', inn, 'Ревда'),
+         item('construction_permit', 'Разрешение на реконструкцию', inn, 'Ревда'),
+         item('construction_permit', 'Разрешение в Серове', other, 'Серов'))
+    link(api)
+    found = by_title(api)
+    assert found['Разрешение на строительство: Литейный цех']['candidates'] == [{'id': 'INV-0249', 'confidence': 'probable'}]
+    assert sorted(c['id'] for c in found['Разрешение на реконструкцию']['candidates']) == ['INV-0249', 'INV-0254']
+    assert found['Разрешение на реконструкцию']['processingStatus'] == 'review'
+    assert found['Разрешение в Серове']['candidates'] == [{'id': 'INV-0261', 'confidence': 'manual_review'}]
+    assert 'Совпал только ИНН' in found['Разрешение в Серове']['processingReason']
+
+
+def test_analyst_sets_the_municipality(env):
+    api, sessions, _ = env
+    inn = make_inn('000001113')
+    news = [{'source': f'E1.ru · Новость {n}', 'date': '1 дек', 'excerpt': f'Новость {n}', 'highlights': [], 'url': f'https://e1.ru/{n}',
+             'kind': 'document'} for n in (1, 2)]
+    set_card(sessions, 'INV-0261', inn=inn, city='Свердловская область', evidence=news)
+    assert api.patch('/api/candidates/INV-0261/project', json={'city': 'Тюмень'}).status_code == 409
+    saved = api.patch('/api/candidates/INV-0261/project', json={'city': 'серов', 'reason': 'Площадка в Серове'}).json()
+    assert saved['city'] == 'Серов' and saved['location']['precision'] == 'municipality'
+    entry = changes(api, 'INV-0261', 'city')[0]
+    assert (entry['fromValue'], entry['toValue'], entry['reason'], entry['title']) == ('Свердловская область', 'Серов', 'Площадка в Серове', 'Муниципалитет')
+    push(sessions, 'rosseti', item('engineering_connection', 'Заявка в Серове', inn, 'Серов'))
+    link(api)
+    assert by_title(api)['Заявка в Серове']['candidates'] == [{'id': 'INV-0261', 'confidence': 'confirmed'}]
+    # A project split off by its news gets the municipality the analyst gives, not the original card's.
+    split = api.post('/api/candidates/INV-0261/split', json={'evidenceUrls': ['https://e1.ru/2'], 'city': 'Ирбит'})
+    assert split.status_code == 200 and split.json()['target']['city'] == 'Ирбит'
+    assert api.post('/api/candidates/INV-0261/split', json={'evidenceUrls': ['https://e1.ru/1'], 'targetId': 'INV-0258',
+                                                            'city': 'Ирбит'}).status_code == 409
+    assert api.patch('/api/candidates/INV-0261/project', json={'city': ''}).json()['city'] == 'Не указан'
+
+
+def test_news_with_an_inn_never_takes_a_card_by_name(database_url, monkeypatch):
+    monkeypatch.setenv('NEWS_MERGE_STRICT', '1')
+    room, focus = Newsroom(), Focus()
+    inn = make_inn('000001114')
+    with api_client(news_api(database_url, room, focus)) as api:
+        _, first = publish(api, room, 'https://oblgazeta.ru/i1', 'Тестовый литейный завод построит цех в Ревде',
+                           body('АО «Тестовый литейный завод»', 'Ревде'), 'АО «Тестовый литейный завод»', 'Ревда')
+        _, second = publish(api, room, 'https://oblgazeta.ru/i2', 'Тестовый литейный завод купит оборудование',
+                            body('ООО «Тестовый литейный завод»', 'Ревде', f'ИНН {inn}.'), 'ООО «Тестовый литейный завод»', 'Ревда')
+        assert second['stage'] == 'signal' and second['candidateId'] != first['candidateId'], 'a name match does not give the card an INN'
+        assert api.get(f'/api/candidates/{first["candidateId"]}').json()['inn'] is None
+        assert api.get(f'/api/candidates/{second["candidateId"]}').json()['inn'] == inn
+        assert changes(api, first['candidateId'], 'possible_duplicate')[0]['toValue'] == second['candidateId']
+        assert changes(api, first['candidateId'], 'inn') == []
+
+
+def test_news_without_a_known_municipality_joins_the_only_card(database_url, monkeypatch):
+    """«Свердловская область» or an empty answer is no place, as for events: no duplicate cards and scoring calls."""
+    monkeypatch.setenv('NEWS_MERGE_STRICT', '1')
+    room, focus = Newsroom(), Focus()
+    with api_client(news_api(database_url, room, focus)) as api:
+        _, first = publish(api, room, 'https://oblgazeta.ru/r1', 'Тестовый литейный завод построит цех в Екатеринбурге',
+                           body('АО «Тестовый литейный завод»', 'Екатеринбурге'), 'АО «Тестовый литейный завод»', 'Екатеринбург')
+        _, region = publish(api, room, 'https://oblgazeta.ru/r2', 'Тестовый литейный завод вложит 2 млрд в новый цех',
+                            body('АО «Тестовый литейный завод»', 'Свердловской области'), 'АО «Тестовый литейный завод»', 'Свердловская область')
+        _, empty = publish(api, room, 'https://oblgazeta.ru/r3', 'Тестовый литейный завод наращивает выпуск',
+                           body('АО «Тестовый литейный завод»', 'регионе'), 'АО «Тестовый литейный завод»', '')
+        for doc in (region, empty):
+            assert doc['stage'] == 'merged' and doc['candidateId'] == first['candidateId']
+            assert 'муниципалитет в публикации не указан' in doc['reason']
+
+
+def test_migration_keeps_ids_with_two_inns_untrusted(database_url):
+    """Events stored before 010 were processed already: an employer id seen with two INNs stays untrusted, so an event
+    without an INN is not matched to whichever INN comes first after the migration."""
+    from sqlalchemy import create_engine, text
+    from app.database import ROOT, initialize
+    engine = create_engine(database_url)
+    a, b = make_inn('000001115'), make_inn('000001116')
+    with engine.begin() as connection:
+        connection.execute(text('CREATE TABLE schema_versions (version TEXT PRIMARY KEY)'))
+        for migration in sorted((ROOT / 'migrations').glob('00[1-9]_*.sql')):
+            for statement in migration.read_text().split(';'):
+                if statement.strip():
+                    connection.execute(text(statement))
+            connection.execute(text('INSERT INTO schema_versions VALUES (:v)'), {'v': migration.name})
+        connection.execute(text("INSERT INTO event_types (code, title, category, polarity, link_policy) "
+                                "VALUES ('other', 'Прочее', 'other', 'neutral', 'company')"))
+        for key, inn in (('k1', a), ('k2', b)):
+            connection.execute(text("INSERT INTO source_events (source_id, dedup_key, event_type, title, inn, source_company_id, raw, "
+                                    "content_hash, processing_status) VALUES ('rosseti', :key, 'other', 'Заявка', :inn, 'emp-7', '{}', 'h', 'linked')"),
+                               {'key': key, 'inn': inn})
+    initialize(engine)
+    engine.dispose()
+    with api_client(create_app(database_url, worker=False, llm_settings=LlmSettings())) as api:
+        sessions = api.app.state.sessions
+        add_source(sessions, 'rosseti', kind='import', name='Россети Урал')
+        push(sessions, 'rosseti', item('engineering_connection', 'Заявка B', b, 'Ревда', source_company_id='emp-7'))
+        link(api)
+        push(sessions, 'rosseti', item('construction_permit', 'Разрешение без ИНН', None, 'Ревда', source_company_id='emp-7'))
+        link(api)
+        permit = by_title(api)['Разрешение без ИНН']
+        assert permit['processingStatus'] == 'review' and permit['candidates'] == [] and 'известен только по ID' in permit['processingReason']
+        assert cards_of(api, b) == [], 'no card for B by an ambiguous id'
+        org = api.get('/api/organizations', params={'inn': min(a, b)}).json()['items'][0]
+        assert [(i['scheme'], i['value'], i['verified']) for i in api.get(f'/api/organizations/{org["id"]}').json()['identifiers']] \
+            == [('rosseti', 'emp-7', False)]

@@ -79,6 +79,7 @@ def register(db, organization_id, scheme, value, source):
         # One employer id or OGRN with two INNs: neither is trusted until the analyst decides.
         current.verified, current.note, current.updated_at = False, CONFLICT_NOTE, now()
         log.warning('Identifier of scheme %s came with two different INNs: matching by it is off', scheme)
+        forget(db, scheme, value)
     return False
 
 
@@ -226,13 +227,27 @@ def detail(db, organization_id):
             'lastEventDate': last.isoformat() if last else None}
 
 
-def wake_identified(db, scheme, value):
-    """Events waiting for an identity that the analyst has just confirmed are evaluated again."""
-    condition = EventRecord.ogrn == value if scheme == 'ogrn' else or_(
+def carries(scheme, value):
+    """Events that name the organisation by this OGRN or employer id."""
+    return EventRecord.ogrn == value if scheme == 'ogrn' else or_(
         (EventRecord.source_id == scheme) & (EventRecord.source_company_id == value),
         (EventRecord.source_id == SIGNAL_SOURCE) & (EventRecord.raw['employerKey'].astext == f'{scheme}:{value}'))
+
+
+def wake_identified(db, scheme, value):
+    """Events waiting for an identity that the analyst has just confirmed are evaluated again."""
     return db.execute(update(EventRecord).where(EventRecord.inn.is_(None), EventRecord.processing_status.in_(['review', 'waiting']),
-                                                condition).values(processing_status='new', processing_reason=None)).rowcount
+                                                carries(scheme, value)).values(processing_status='new', processing_reason=None)
+                      .execution_options(synchronize_session=False)).rowcount
+
+
+def forget(db, scheme, value):
+    """The identifier is no longer trusted: events without an INN known only by it lose their organisation, and those
+    the rules placed are decided again (rule links by this identifier go; the analyst's links stay)."""
+    condition = (EventRecord.inn.is_(None), EventRecord.organization_id.is_not(None), carries(scheme, value))
+    db.execute(update(EventRecord).where(*condition, EventRecord.processing_status.in_(['linked', 'review', 'waiting']))
+               .values(processing_status='new', processing_reason=None, organization_id=None).execution_options(synchronize_session=False))
+    db.execute(update(EventRecord).where(*condition).values(organization_id=None).execution_options(synchronize_session=False))
 
 
 def confirm_identifier(db, record, scheme, value, source='analyst'):
@@ -270,6 +285,7 @@ def remove_identifier(db, organization_id, scheme, value):
         raise NotFound('Идентификатор не найден у этой организации.')
     if scheme == 'ogrn' and record.ogrn == value:
         record.ogrn = None
+    forget(db, scheme, value)
     db.commit()
     return detail(db, organization_id)
 

@@ -5,7 +5,7 @@ import os
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
-from sqlalchemy import delete, func, or_, select, text, update
+from sqlalchemy import and_, delete, exists, func, or_, select, text, update
 from sqlalchemy.dialects.postgresql import insert
 
 from . import history, organizations, projects
@@ -65,7 +65,8 @@ def reference(db):
 class Linker:
     """Decides one event at a time. The organisation comes first (INN, or a confirmed OGRN or employer id), then the
     project among the organisation's cards: a known plot or address is a confirmed match, the only card in the event's
-    municipality is confirmed (probable when the company has several cards), anything less certain is a suggestion."""
+    municipality is confirmed (probable when the company has several cards, or among several cards there by the object
+    name), anything less certain is a suggestion, the INN alone included."""
 
     def __init__(self, db, rules=None, focus=None, types=None, sources=None):
         self.db, self.rules, self.focus = db, rules or load_rules(), focus
@@ -130,7 +131,7 @@ class Linker:
             for number, confidence in before.items():
                 if confidence != 'manual_review' and number not in kept:
                     history.record(self.db, number, 'event_unlinked', 'system', confidence, None,
-                                   'Событие изменилось в источнике: связь пересмотрена правилами', event_id)
+                                   'Событие или идентификатор организации изменились: связь пересмотрена правилами', event_id)
 
     def run(self, event):
         # A re-evaluated event (content changed) is decided afresh: old rule links go, evidence stays only where it is linked again.
@@ -170,11 +171,12 @@ class Linker:
             return self.finish(event, 'review', reason)
         via = {'inn': '', 'ogrn': ' (ИНН найден по ОГРН)', 'source': ' (ИНН найден по ID работодателя в источнике)'}[identity.how]
         refused = projects.vetoed(self.db, event.id)
-        records = [r for r in self.db.scalars(select(CandidateRecord).where(CandidateRecord.inn_key == identity.inn,
-                                                                             CandidateRecord.merged_into.is_(None))
-                                              .order_by(CandidateRecord.number).with_for_update()) if r.number not in refused]
+        cards = list(self.db.scalars(select(CandidateRecord).where(CandidateRecord.inn_key == identity.inn, CandidateRecord.merged_into.is_(None))
+                                     .order_by(CandidateRecord.number).with_for_update()))
+        records = [r for r in cards if r.number not in refused]
+        detached = [r for r in cards if r.number in refused]
         if not records:
-            return self.threshold(event, identity, [])
+            return self.threshold(event, identity, [], detached)
         strong = [(r, why) for r in records if (why := projects.site_match(r.payload, event))]
         if len(strong) == 1:
             record, why = strong[0]
@@ -186,15 +188,16 @@ class Linker:
         if place and not known_place(place):
             return self.suggest(records, event, f'Муниципалитет события «{place}» не найден в справочнике области: проверьте площадку')
         if not place:
+            # Only the INN matched: not enough to put the event into a project, the analyst decides.
             if len(records) == 1:
-                self.link(records[0], event, 'probable', f'Совпал ИНН{via}, место события не указано: у компании одна карточка')
-                return self.finish(event, 'linked', f'Добавлено к {records[0].payload["id"]}')
+                return self.suggest(records, event, f'Совпал только ИНН{via}: место события не указано, проверьте, к этому ли проекту оно относится')
             return self.suggest(records, event, 'Событие без места, у компании несколько проектов: выберите карточку')
         cities = {r.number: canonical_municipality(r.payload.get('city')) for r in records}
         same = [r for r in records if cities[r.number] == place]
         if len(same) == 1:
             record = same[0]
-            if len(records) > 1:
+            if len(cards) > 1:
+                # Cards the analyst took the event off count too: the company has other projects.
                 self.link(record, event, 'probable', f'Совпали ИНН и муниципалитет{via}, у компании несколько карточек')
             elif projects.site_differs(record.payload, event):
                 self.link(record, event, 'probable', f'Совпали ИНН и муниципалитет{via}, но у проекта другие участки или адреса')
@@ -202,41 +205,55 @@ class Linker:
                 self.link(record, event, 'confirmed', f'Совпали ИНН и муниципалитет{via}')
             return self.finish(event, 'linked', f'Добавлено к {record.payload["id"]}')
         if same:
+            named = [r for r in same if projects.object_match(r.payload, event)]
+            if len(named) == 1:
+                self.link(named[0], event, 'probable', f'Совпали ИНН, муниципалитет и наименование объекта{via}')
+                return self.finish(event, 'linked', f'Добавлено к {named[0].payload["id"]}')
             return self.suggest(same, event, 'Несколько карточек компании в этом муниципалитете, площадку однозначно определить нельзя')
         if len(records) == 1 and not cities[records[0].number]:
-            self.link(records[0], event, 'probable', f'Совпал ИНН{via}, у карточки не указан муниципалитет')
-            return self.finish(event, 'linked', f'Добавлено к {records[0].payload["id"]}')
-        return self.threshold(event, identity, records)
+            return self.suggest(records, event, f'Совпал только ИНН{via}: у карточки не указан муниципалитет, проверьте площадку')
+        return self.threshold(event, identity, records, detached)
 
     def elsewhere(self, event, others):
         cities = ', '.join(sorted({r.payload.get('city') or 'не указан' for r in others}))
         return f'Возможно, другой проект компании: событие в {event.municipality}, карточки компании — {cities}'
 
-    def threshold(self, event, identity, others):
+    def undecided(self, event, detached, reason):
+        """No card for the event: it waits for one, unless the analyst detached it from the organisation's cards. Then it
+        stays in review, where the analyst sees it, until another card of the organisation appears (wake_waiting)."""
+        if detached:
+            ids = ', '.join(r.payload['id'] for r in detached)
+            return self.finish(event, 'review', f'Отделено аналитиком от {ids}, другой карточки компании для события нет: '
+                                                'создайте проект, свяжите или скройте событие')
+        return self.finish(event, 'waiting', reason)
+
+    def threshold(self, event, identity, others, detached=()):
         """No card of the organisation at this place: a new project only when enough independent signs agree on one site.
         Each municipality is a site of its own, so a company gets one card per place; events without a place join only
-        when the company has no other cards and all its events are in one place."""
+        when the company has no other cards and all its events are in one place. A veto is about one card: a detached
+        event still counts for a project at another place, but where the card it was detached from is, or when the
+        event has no place, a new card is the analyst's call."""
         window, need = self.rules['windowDays'], self.rules['minCategoriesForCard']
         since = date.today() - timedelta(days=window)
         decided = select(CandidateEventRecord.event_id).where(CandidateEventRecord.linked_by == 'analyst')
+        # Only events of the organisation by INN, or by an identifier still trusted (identify() keeps organization_id current).
         group = list(self.db.scalars(
             select(EventRecord).join(EventTypeRecord, EventTypeRecord.code == EventRecord.event_type)
             .where(or_(EventRecord.inn == identity.inn, EventRecord.organization_id == identity.organization_id),
                    EventTypeRecord.polarity == 'positive', EventTypeRecord.link_policy == 'company',
-                   EventRecord.processing_status.in_(['new', 'waiting', 'review']),
-                   EventRecord.id.not_in(select(CandidateEventVetoRecord.event_id)), EventRecord.id.not_in(decided),
+                   EventRecord.processing_status.in_(['new', 'waiting', 'review']), EventRecord.id.not_in(decided),
                    func.coalesce(EventRecord.event_date, func.date(EventRecord.collected_at)) >= since)
             .order_by(EventRecord.id).with_for_update(of=EventRecord)))
         if event not in group:
             if others:
                 return self.suggest(others, event, self.elsewhere(event, others))
-            return self.finish(event, 'waiting', 'Ждёт карточку компании: само по себе событие карточку не создаёт')
+            return self.undecided(event, detached, 'Ждёт карточку компании: само по себе событие карточку не создаёт')
         place = event.municipality
         places = {e.municipality for e in group if e.municipality}
         if place:
             site = [e for e in group if e.municipality == place or (not e.municipality and not others and places == {place})]
         elif len(places) > 1:
-            return self.finish(event, 'waiting', 'Событие без муниципалитета, у компании события в нескольких: ждёт карточку проекта')
+            return self.undecided(event, detached, 'Событие без муниципалитета, у компании события в нескольких: ждёт карточку проекта')
         else:
             place, site = next(iter(places), None), group
         categories = {self.types[e.event_type].category for e in site}
@@ -245,9 +262,13 @@ class Linker:
                 return self.suggest(others, event, f'{self.elsewhere(event, others)}. Для отдельного проекта признаков мало: '
                                                    f'категорий {len(categories)} из {need}')
             where = f' (муниципалитет {place})' if place else ''
-            return self.finish(event, 'waiting', f'Недостаточно признаков проекта{where}: категорий {len(categories)} из {need} за {window} дней')
+            return self.undecided(event, detached, f'Недостаточно признаков проекта{where}: категорий {len(categories)} из {need} за {window} дней')
         if place and not known_place(place):
             return self.finish(event, 'review', f'Муниципалитет «{place}» не найден в справочнике области: карточка не создаётся')
+        if detached and (not place or place in {canonical_municipality(r.payload.get('city')) for r in detached}):
+            if others:
+                return self.suggest(others, event, self.elsewhere(event, others))
+            return self.undecided(event, detached, '')
         reason = f'Порог: категорий событий {len(categories)} за {window} дней' + (f' в муниципалитете {place}' if place else '')
         record = self.create_card(site, place, identity.inn, others=others, reason=reason)
         for item in site:
@@ -300,13 +321,20 @@ class Linker:
 
 
 def wake_waiting(db):
-    """Waiting events of a company that now has a card are evaluated again (not those the analyst took off a card)."""
-    inns = select(CandidateRecord.inn_key).where(CandidateRecord.inn_key.is_not(None), CandidateRecord.merged_into.is_(None))
-    organisations = select(OrganizationRecord.id).where(OrganizationRecord.inn.in_(inns))
-    return db.execute(update(EventRecord).where(EventRecord.processing_status == 'waiting',
-                                                or_(EventRecord.inn.in_(inns), EventRecord.organization_id.in_(organisations)),
-                                                EventRecord.id.not_in(select(CandidateEventVetoRecord.event_id)))
-                      .values(processing_status='new')).rowcount
+    """Events are evaluated again once their organisation has a card they are not vetoed for: waiting ones, and those
+    the analyst detached from every card of the organisation (in review without links). After that run they are linked
+    or suggested to that card, so they are not woken twice."""
+    organisation_inn = (select(OrganizationRecord.inn).where(OrganizationRecord.id == EventRecord.organization_id)
+                        .correlate_except(OrganizationRecord).scalar_subquery())
+    vetoed = exists().where(CandidateEventVetoRecord.candidate_number == CandidateRecord.number,
+                            CandidateEventVetoRecord.event_id == EventRecord.id).correlate_except(CandidateEventVetoRecord)
+    card = exists().where(CandidateRecord.inn_key.is_not(None), CandidateRecord.merged_into.is_(None),
+                          or_(CandidateRecord.inn_key == EventRecord.inn, CandidateRecord.inn_key == organisation_inn),
+                          ~vetoed).correlate_except(CandidateRecord)
+    detached = and_(EventRecord.processing_status == 'review', exists().where(CandidateEventVetoRecord.event_id == EventRecord.id),
+                    ~exists().where(CandidateEventRecord.event_id == EventRecord.id))
+    return db.execute(update(EventRecord).where(or_(EventRecord.processing_status == 'waiting', detached), card)
+                      .values(processing_status='new').execution_options(synchronize_session=False)).rowcount
 
 
 def link_pending_events(sessions, limit=None, focus=None):

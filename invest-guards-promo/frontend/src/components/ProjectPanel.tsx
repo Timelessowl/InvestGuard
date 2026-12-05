@@ -58,6 +58,7 @@ export function ProjectPanel({ candidate }: { candidate: Candidate }) {
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [reason, setReason] = useState("");
   const [splitTarget, setSplitTarget] = useState("");
+  const [splitCity, setSplitCity] = useState("");
   const [form, setForm] = useState<ProjectForm | null>(null);
   const [mergeId, setMergeId] = useState("");
   const [confirmMerge, setConfirmMerge] = useState<string | null>(null);
@@ -81,7 +82,7 @@ export function ProjectPanel({ candidate }: { candidate: Candidate }) {
   // The shared state refreshes every 15 s; reload only when the card itself changed.
   useEffect(() => {
     void load();
-  }, [load, candidate.evidence.length, candidate.stage, candidate.inn, projectKey]);
+  }, [load, candidate.evidence.length, candidate.stage, candidate.inn, candidate.city, projectKey]);
 
   async function run(key: string, operation: () => Promise<unknown>, success: string | (() => string)) {
     setPending(key);
@@ -102,7 +103,7 @@ export function ProjectPanel({ candidate }: { candidate: Candidate }) {
 
   const note = reason.trim() || undefined;
   const timeline = history?.timeline ?? [];
-  const plan = splitPlan(timeline, selected, reason, splitTarget || undefined);
+  const plan = splitPlan(timeline, selected, reason, splitTarget || undefined, splitCity);
   const options = mergeOptions(candidate, related);
   const organization = history?.organization ?? related?.organization ?? null;
   const project = candidate.project;
@@ -140,6 +141,7 @@ export function ProjectPanel({ candidate }: { candidate: Candidate }) {
     if (done) {
       setSelected(new Set());
       setReason("");
+      setSplitCity("");
     }
   }
 
@@ -240,6 +242,11 @@ export function ProjectPanel({ candidate }: { candidate: Candidate }) {
       )}
       {form ? (
         <form className="project-form" onSubmit={(event) => void saveProject(event)}>
+          <div className="field">
+            <label htmlFor="project-city">Муниципалитет <span>из справочника области; по нему правила связывают события</span></label>
+            <input id="project-city" maxLength={100} value={form.city} disabled={busy} placeholder="Ревда"
+              onChange={(event) => setForm({ ...form, city: event.target.value })} />
+          </div>
           <div className="field-row">
             <div className="field">
               <label htmlFor="project-inn">ИНН организации <span>без проверки в Контур.Фокусе</span></label>
@@ -356,6 +363,13 @@ export function ProjectPanel({ candidate }: { candidate: Candidate }) {
             ))}
           </select>
         </div>
+        {!splitTarget && (
+          <div className="field">
+            <label htmlFor="project-split-city">Муниципалитет новой карточки <span>если пусто — по перенесённым событиям и публикациям</span></label>
+            <input id="project-split-city" maxLength={100} value={splitCity} disabled={busy} placeholder={candidate.city}
+              onChange={(event) => setSplitCity(event.target.value)} />
+          </div>
+        )}
         <button className="button" disabled={busy || !plan.request} onClick={() => void split()}
           title={plan.problem ?? undefined}>
           {pending === "split" ? <Spinner /> : <Scissors size={16} aria-hidden="true" />}
