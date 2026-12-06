@@ -426,8 +426,10 @@ PGHOST=127.0.0.1 PGUSER=postgres PGPASSWORD= PGDATABASE=investsignal PIPELINE_WO
 ```sh
 cd frontend
 npm ci
-API_PROXY_TARGET=http://127.0.0.1:18000 npm run dev
+API_PROXY_TARGET=http://poc_user:<AUTH_PASSWORD>@127.0.0.1:18000 npm run dev
 ```
+
+Логин и пароль из `API_PROXY_TARGET` прокси Vite сам добавляет к запросам `/api`, поэтому браузеру входить не нужно. Это только для локального запуска: Vite слушает 127.0.0.1, а в Docker вход проверяет Nginx.
 
 Проверки:
 
