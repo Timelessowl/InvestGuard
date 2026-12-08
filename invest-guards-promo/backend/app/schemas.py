@@ -394,6 +394,8 @@ class WatchlistEvent(WatchlistSignal):
 
 class WatchlistOrg(BaseModel):
     inn: str
+    # Organisation in list order: one organisation may have several INNs, one row each.
+    orgId: int
     name: str
     section: str | None
     listNo: str | None
@@ -406,7 +408,9 @@ class WatchlistOrg(BaseModel):
 
 
 class WatchlistSummary(BaseModel):
+    # Organisations, not INNs: one organisation may have several INNs.
     total: int = 0
+    inns: int = 0
     withVacancies: int = 0
     withSignals: int = 0
     withEvents: int = 0
@@ -438,6 +442,7 @@ class WatchlistImportReport(BaseModel):
     rowsTotal: int
     rowsAccepted: int
     rowsRejected: int
+    organisations: int
     # Line numbers and reasons only, never cell values; capped, rowsRejected holds the full count.
     rejected: list[RejectedRow]
     sections: int

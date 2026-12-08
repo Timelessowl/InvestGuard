@@ -36,9 +36,10 @@ from .schemas import (Candidate, CandidatePatch, CandidateView, ChatReply, ChatR
 from .worker import start_background
 
 log = logging.getLogger(__name__)
-# Raw CSV only: a browser sends the file text, curl may send bytes; multipart and JSON are refused.
-CSV_TYPES = {'text/csv', 'text/plain', 'text/tab-separated-values', 'application/csv', 'application/vnd.ms-excel',
-             'application/octet-stream'}
+# Raw CSV only: a browser sends the file text, curl may send bytes; multipart and JSON are refused. text/plain and
+# a missing type are refused too: a page on another site can send them in a form without a CORS preflight (CSRF).
+CSV_TYPES = {'text/csv', 'text/tab-separated-values', 'application/csv', 'application/vnd.ms-excel', 'application/octet-stream'}
+UNSAFE_METHODS = {'POST', 'PUT', 'PATCH', 'DELETE'}
 TOO_LARGE = 'Файл больше 2 МБ. Перечень на несколько сотен организаций занимает десятки килобайт: проверьте, тот ли это файл.'
 
 
@@ -88,6 +89,10 @@ def create_app(database_url=None, llm_transport=None, fetch_transport=None, llm_
 
     @app.middleware('http')
     async def authenticate(request: Request, call_next):
+        # The browser adds cached Basic credentials to a form sent from another site: such changes are refused.
+        # Clients without the header (curl, older browsers) and the UI on its own origin pass.
+        if request.method in UNSAFE_METHODS and request.headers.get('sec-fetch-site', 'same-origin') not in ('same-origin', 'none'):
+            return JSONResponse(status_code=403, content={'detail': 'Запрос с другого сайта отклонён.'}, headers={'Cache-Control': 'no-store'})
         if request.url.path != '/api/health':
             try:
                 await request.app.state.auth.verify(request)
@@ -248,8 +253,8 @@ def create_app(database_url=None, llm_transport=None, fetch_transport=None, llm_
               openapi_extra={'requestBody': {'required': True, 'content': {'text/csv': {'schema': {'type': 'string'}}}}})
     async def watchlist_import(request: Request):
         kind = request.headers.get('content-type', '').split(';')[0].strip().lower()
-        if kind and kind not in CSV_TYPES:
-            raise HTTPException(415, 'Отправьте файл как есть в теле запроса с типом text/csv, без multipart и JSON.')
+        if kind not in CSV_TYPES:
+            raise HTTPException(415, 'Отправьте файл как есть в теле запроса с заголовком Content-Type: text/csv, без multipart и JSON.')
         declared = request.headers.get('content-length', '')
         if declared.isdigit() and int(declared) > watchlist.MAX_BYTES:
             raise HTTPException(413, TOO_LARGE)
