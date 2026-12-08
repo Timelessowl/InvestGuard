@@ -120,6 +120,9 @@ def test_config_is_consistent_and_examples_are_refused():
             assert errors == [EXAMPLE_ERROR], (template.code, errors)
     resource = config.find('gas')
     assert resource.resource == 'gas' and 'planned_date' in resource.columns() and 'planned_date' not in config.find('municipal').columns()
+    # The universal template is the fallback for every type of the others (the register export has its own format).
+    others = {code for t in config.templates if t.code not in ('generic', 'egrz') for code in t.eventTypes}
+    assert others <= set(config.find('generic').eventTypes), sorted(others - set(config.find('generic').eventTypes))
 
 
 def test_row_rules_by_event_type():

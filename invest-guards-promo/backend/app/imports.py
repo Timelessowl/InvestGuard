@@ -438,7 +438,7 @@ def parse_file(data, template):
             if index <= header_at:
                 continue
             cells = [watchlist.clean(value, 100_000) for value in record]
-            if not any(cells):
+            if not any(cells) or (template.format == 'egrz' and construction.is_footer(cells)):
                 continue
             if len(rows) >= limit:
                 raise ImportFileError(f'В файле больше {limit} строк с данными: разделите его на части.')
@@ -959,7 +959,9 @@ def templates_info(db):
     sources = [r.payload for r in db.scalars(select(SourceRecord).order_by(SourceRecord.id)) if r.payload.get('kind') == 'import']
     result = []
     for template in config.templates:
-        rules = {code: config.rules.get(code) or EventRule() for code in template.eventTypes}
+        # The register export is loaded as it is: its columns are checked by the header, the rules of 'events' rows do not apply.
+        egrz = template.format == 'egrz'
+        rules = {code: EventRule() if egrz else config.rules.get(code) or EventRule() for code in template.eventTypes}
         result.append({
             'code': template.code, 'title': template.title, 'organisations': template.organisations, 'resource': template.resource,
             'resourceTitle': template.resourceTitle, 'units': template.units, 'requireExternalId': template.requireExternalId,
@@ -967,7 +969,8 @@ def templates_info(db):
             'columns': [{'name': c.name, 'title': c.title, 'help': c.help} for c in template.columns().values()],
             'eventTypes': [{'code': code, 'title': titles.get(code, code), 'polarity': polarity.get(code, 'neutral'),
                             'requires': rules[code].requires, 'recommends': rules[code].recommends,
-                            'description': rules[code].description, 'units': config.units_for(template, rules[code], template.resource)}
+                            'description': rules[code].description,
+                            'units': [] if egrz else config.units_for(template, rules[code], template.resource)}
                            for code in template.eventTypes],
             'sources': [{'id': s['id'], 'name': s.get('name', s['id'])} for s in sources if template.code in source_templates(s)],
             'downloadUrl': f'/api/imports/templates/{template.code}.csv'})

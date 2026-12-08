@@ -8,7 +8,7 @@ from sqlalchemy import select
 
 from app import construction, imports
 from app.construction import ENTREPRENEUR_MARK, PERSON_MARK, Org, parse_org
-from app.database import ConstructionConclusionRecord, EventRecord, ImportRowRecord
+from app.database import ConstructionConclusionRecord, ConstructionEventRecord, ConstructionProjectRecord, EventRecord, ImportRowRecord
 from app.imports import EXAMPLE_ERROR, load_config, template_csv
 from app.linking import link_pending_events
 from fakes import make_inn, set_card
@@ -42,6 +42,9 @@ PORTAL = ['Идентификатор', 'Номер заключения экс�
           'Вид работ', '']
 DESIGNER = ('ИП Тестов Тест Тестович (ОГРНИП: ' + SOLE_OGRNIP + ', ОКТМО: 00000000000, МЕСТО НАХОЖДЕНИЯ и АДРЕС: 000000, '
             'Свердловская область, г. Ревда (Код ОКТМО: 00000000000), ул. Примерная, д. 1, кв. 1)')
+OTHER_SOLE = ('ИП Примеров Пример Примерович (ОГРНИП: ' + make_ogrnip('30400000000305') + ', ИНН: ' + make_inn12('0000003050') + ')')
+# The export ends with this one-cell line.
+FOOTER = 'Дата и время генерации файла: 08.12.2026 19:04:59'
 
 
 def ru(day):
@@ -67,10 +70,12 @@ def portal_row(number='66-2-1-3-000101-2026', issued=FIRST, result='Положи
 
 
 def export(rows, header=PORTAL):
+    """A file as the portal gives it: the header, the rows and the line with the time it was made."""
     output = io.StringIO(newline='')
     writer = csv.writer(output, delimiter=';', lineterminator='\r\n')
     writer.writerow(header)
     writer.writerows(rows)
+    writer.writerow([FOOTER])
     return output.getvalue().encode('utf-8-sig')
 
 
@@ -98,6 +103,26 @@ def egrz_events(api):
     return api.get('/api/events?source=egrz&limit=200').json()['items']
 
 
+def projects_of_all(api):
+    """Each object's conclusions in order, (number, is repeat), and its events, (stage, conclusion number)."""
+    found = []
+    for project in api.get('/api/construction-projects?limit=200').json()['items']:
+        detail = api.get(f'/api/construction-projects/{project["id"]}').json()
+        found.append(([(c['number'], c['isRepeat']) for c in detail['conclusions']],
+                      sorted((e['stage'], e['conclusionNumber']) for e in detail['events'])))
+    return found
+
+
+def projects_of(api):
+    """The same by object name."""
+    names = [p['objectName'] for p in api.get('/api/construction-projects?limit=200').json()['items']]
+    return dict(zip(names, projects_of_all(api)))
+
+
+def kinds(api):
+    return sorted(e['type'] for e in egrz_events(api))
+
+
 def test_conclusion_row_is_read_into_one_event():
     item, errors, warnings = check(portal_row(technical_error='Исправлена ошибка, ранее заключение 66-2-1-3-000099-2026'))
     assert errors == [] and warnings == []
@@ -114,6 +139,9 @@ def test_conclusion_row_is_read_into_one_event():
     assert details['budget_code'] is None and details['customer_name'] is None
     assert details['referenced_numbers'] == ['66-2-1-3-000099-2026']
     assert {m['name'] for m in item.metrics} == {'registered_on', 'expertise_object', 'object_class'}
+    # The card of the conclusion on the portal opens by its number.
+    assert item.url == 'https://egrz.ru/organisation/reestr/detail/66-2-1-3-000101-2026'
+    assert construction.conclusion_url('66-2-1-3/000106') is None and construction.conclusion_url(None) is None
     # The result, form and object come from the number when the columns are empty.
     cells = portal_row(number='66-1-2-1-000102-2026', result='')
     cells[4] = cells[5] = ''
@@ -130,10 +158,24 @@ def test_developer_kinds_keep_no_personal_data():
     public = parse_org(org('Государственное казенное учреждение Свердловской области «Тестовая дирекция»', PUBLIC_INN))
     assert public.kind == 'public' and public.inn == PUBLIC_INN
     assert parse_org(f'Администрация Тестового городского округа (ИНН: {PUBLIC_INN})').kind == 'public'
+    assert parse_org(org('МКУ «Управление капитального строительства»', PUBLIC_INN)).kind == 'public'
+    # A commercial legal form wins over the words of a public body in the name.
+    for name in ('ООО «Управление капитального строительства»', 'АО «Управление строительства № 1»',
+                 'Общество с ограниченной ответственностью «Дирекция заказчика»', 'ООО «Департамент строительства»',
+                 'ООО «Специализированный застройщик «Управление жилищного строительства»»',
+                 'Акционерное общество «Тестовый комитет учреждений»'):
+        assert parse_org(org(name)) == Org('legal', name, INN, OGRN), name
     for value in (DESIGNER, f'Индивидуальный предприниматель Тестов Т. Т. (ИНН: {SOLE}, ОГРНИП: {SOLE_OGRNIP})',
                   f'Тестов Тест Тестович (ИНН: {SOLE})'):
         assert parse_org(value) == Org('entrepreneur'), value
-    for value in ('Тестова Теста Тестовна', 'ТЕСТОВ ТЕСТ ТЕСТОВИЧ (СНИЛС: 000-000-000 00)', 'Тестов Тест'):
+    for value in ('Тестова Теста Тестовна', 'ТЕСТОВ ТЕСТ ТЕСТОВИЧ (СНИЛС: 000-000-000 00)', 'Тестов Тест',
+                  # An address with a street named like an organisation is not a legal form.
+                  'Тестов Тест Тестович (МЕСТО ЖИТЕЛЬСТВА: 000000, Свердловская область, г. Ревда, ул. Кооперативная, д. 1)',
+                  'Тестов Тест Тестович, адрес: г. Ревда, ул. Комитетская, д. 1',
+                  'Тестов Тест (адрес: г. Ревда, ул. Академическая, д. 1)',
+                  # Only the name counts, not the address after it; a cell that starts with a full name is a person.
+                  'Тестов Тест (адрес: Свердловская область, г. Ревда, СНТ «Тестовый сад», уч. 1)',
+                  'Тестов Тест Тестович проживающий в СНТ «Тестовый сад»', 'Тестов Тест г. Ревда ул. Кооперативная д. 1'):
         assert parse_org(value) == Org('person'), value
     assert parse_org(ENTREPRENEUR_MARK).kind == 'entrepreneur' and parse_org(PERSON_MARK).kind == 'person'
     assert parse_org('Нет данных') is None and parse_org('') is None
@@ -163,6 +205,22 @@ def test_rows_scrub_people_before_storage():
     # A phone in the object text is not stored.
     values, _ = values_of(portal_row(obj='Склад, контакт +7 900 000-00-00'))
     assert '900' not in values['object'] and '[телефон]' in values['object']
+    # Names of entrepreneurs and persons in the object and in the technical error fix are replaced, also a bare surname.
+    cases = (('Магазин ИП Тестова Т.Т.', 'Магазин [ИП]'), ('Склад ИП Тестовой', 'Склад [ИП]'),
+             ('МАГАЗИН ИП ТЕСТОВА Т.Т.', 'МАГАЗИН [ИП]'), ('Магазин индивидуального предпринимателя Тестова', 'Магазин [ИП]'),
+             ('Гараж, владелец Тестов Тест Тестович', 'Гараж, владелец [ФИО]'), ('ТЕСТОВ ТЕСТ ТЕСТОВИЧ, гараж', '[ФИО], гараж'),
+             ('Производственный корпус № 2', 'Производственный корпус № 2'))
+    for name, kept in cases:
+        values, notes = values_of(portal_row(obj=name, technical_error='Исправлена ошибка в ФИО застройщика: Тестов Тест Тестович'))
+        assert values['object'].split(', Почтовый адрес')[0] == kept and 'Тестович' not in str(values), name
+        assert values['technical_error'] == 'Исправлена ошибка в ФИО застройщика: [ФИО]'
+        assert any('ФИО, телефоны и e-mail заменены' in n for n in notes)
+        again = dict(values)
+        assert construction.scrub_values(again, imports.scrub_text) == notes and again == values
+    item, errors, _ = check(portal_row(obj='Магазин ИП Тестова Т.Т.', developer=DESIGNER,
+                                       technical_error='Исправлена ошибка в ФИО застройщика: Тестов Тест Тестович'))
+    assert errors == [] and item.title.endswith(': Магазин [ИП]') and item.details['object_name'] == 'Магазин [ИП]'
+    assert 'Тестова' not in str(item) and 'Тестович' not in str(item) and item.details['developer_kind'] == 'entrepreneur'
 
 
 def test_event_type_follows_result_developer_and_object():
@@ -253,6 +311,8 @@ def test_import_creates_events_and_projects(client):
     assert api.get('/api/construction-projects?q=000110').json()['total'] == 1
     detail = api.get(f'/api/construction-projects/{factory["id"]}').json()
     assert [c['number'] for c in detail['conclusions']] == ['66-2-1-3-000101-2026']
+    assert detail['conclusions'][0]['url'] == 'https://egrz.ru/organisation/reestr/detail/66-2-1-3-000101-2026'
+    assert {e['url'] for e in items if e['title'].endswith('Производственный корпус № 2')} == {detail['conclusions'][0]['url']}
     assert {e['stage'] for e in detail['events']} == {'result', 'registered'} and detail['registryUrl'].startswith('https://egrz.ru')
     event = next(e for e in items if e['type'] == 'project_expertise')
     assert api.get(f'/api/events/{event["id"]}').json()['project']['id'] == factory['id']
@@ -288,6 +348,87 @@ def test_repeat_import_dedup_repeat_expertise_and_changes(client):
     assert len(changed) == 1 and 'вид работ' in changed[0]['title'] and 'исправление технической ошибки' in changed[0]['title']
     assert upload(api, export([fixed]), source='egrz').json()['duplicateRows'] == 1
     assert len([e for e in egrz_events(api) if e['type'] == 'construction_project_changed']) == 1
+
+
+def test_corrections_rebuild_object_events(client):
+    api, _ = client
+    # A technical error fixed in the object name: still one object with one «new object» event, none left without an object.
+    load(api, [portal_row(number='66-2-1-3-000201-2026', obj='Производственный корпус № 2')])
+    load(api, [portal_row(number='66-2-1-3-000201-2026', obj='Производственный корпус № 3',
+                          technical_error='Исправлена техническая ошибка в наименовании объекта')])
+    number = '66-2-1-3-000201-2026'
+    assert projects_of(api) == {'Производственный корпус № 3': ([(number, False)],
+                                                                [('changed', number), ('registered', number), ('result', number)])}
+    assert kinds(api) == ['construction_project_changed', 'construction_project_registered', 'project_expertise']
+    # Fixed once more: the earlier change event moves along with the conclusion.
+    load(api, [portal_row(number=number, obj='Производственный корпус № 4', technical_error='Исправлена ошибка в наименовании')])
+    assert projects_of(api) == {'Производственный корпус № 4': ([(number, False)], [('changed', number), ('changed', number),
+                                                                                    ('registered', number), ('result', number)])}
+    # The first conclusion of an object moves to another one: the old object starts from the next conclusion, its repeat
+    # event goes.
+    first, second = '66-2-1-3-000211-2026', '66-2-1-3-000212-2026'
+    load(api, [portal_row(number=first, issued=FIRST, obj='Цех окраски'), portal_row(number=second, issued=SECOND, obj='Цех окраски')])
+    assert projects_of(api)['Цех окраски'][0] == [(first, False), (second, True)]
+    load(api, [portal_row(number=first, issued=FIRST, obj='Цех окраски и сушки', technical_error='Исправлена ошибка в наименовании')])
+    found = projects_of(api)
+    assert found['Цех окраски'] == ([(second, False)], [('registered', second), ('result', second)])
+    assert found['Цех окраски и сушки'] == ([(first, False)], [('changed', first), ('registered', first), ('result', first)])
+    assert not [e for e in egrz_events(api) if e['type'] == 'project_expertise_repeat']
+    registered = {e['title']: e['eventDate'] for e in egrz_events(api) if e['type'] == 'construction_project_registered'}
+    assert registered['Новый объект в реестре экспертизы: Цех окраски'] == SECOND.isoformat()
+    # A fixed date puts the later conclusion first: the repeat moves to the other one.
+    early, late = '66-2-1-3-000241-2026', '66-2-1-3-000242-2026'
+    load(api, [portal_row(number=early, issued=FIRST, obj='Цех литья'), portal_row(number=late, issued=SECOND, obj='Цех литья')])
+    load(api, [portal_row(number=late, issued=FIRST - timedelta(days=5), obj='Цех литья', technical_error='Исправлена дата')])
+    conclusions, stages = projects_of(api)['Цех литья']
+    assert conclusions == [(late, False), (early, True)]
+    assert ('repeat', early) in stages and ('repeat', late) not in stages and ('registered', late) in stages
+    repeats = [e['title'] for e in egrz_events(api) if e['type'] == 'project_expertise_repeat']
+    assert len(repeats) == 1 and early in repeats[0]
+    with api.app.state.sessions() as db:
+        linked = set(db.scalars(select(ConstructionEventRecord.event_id)))
+        assert {e.id for e in db.scalars(select(EventRecord).where(EventRecord.source_id == 'egrz'))} == linked
+        assert all(p.conclusions for p in db.scalars(select(ConstructionProjectRecord)))
+
+
+def test_objects_grouped_by_developer_place_and_references(client):
+    api, _ = client
+    revda = 'Свердловская область, г. Ревда (Код ОКТМО: 00000000000), ул. Первая, 1'
+    polevskoy = 'Свердловская область, г. Полевской (Код ОКТМО: 00000000000), ул. Вторая, 2'
+    load(api, [
+        # A conclusion that names an earlier one in its fix joins its object, whatever its own name.
+        portal_row(number='66-2-1-3-000301-2026', issued=FIRST, obj='Цех механической обработки'),
+        portal_row(number='66-2-1-3-000302-2026', issued=SECOND, obj='Корпус 7',
+                   technical_error='Внесены изменения в заключение 66-2-1-3-000301-2026'),
+        # A correction of the documentation is the same object.
+        portal_row(number='66-2-1-3-000303-2026', issued=FIRST, obj='Производственный корпус'),
+        portal_row(number='66-2-1-3-000304-2026', issued=SECOND, obj='Корректировка проектной документации по объекту: '
+                                                                       'Производственный корпус'),
+        # One company, one name, two towns: two objects.
+        portal_row(number='66-2-1-3-000305-2026', issued=FIRST, obj='Склад', address=revda),
+        portal_row(number='66-2-1-3-000306-2026', issued=SECOND, obj='Склад', address=polevskoy),
+        # Two entrepreneurs, shops at two addresses in one town: two objects; one of them twice at its address: a repeat.
+        portal_row(number='66-2-1-3-000307-2026', issued=FIRST, obj='Магазин', developer=DESIGNER, address=revda),
+        portal_row(number='66-2-1-3-000308-2026', issued=SECOND, obj='Магазин', developer=OTHER_SOLE,
+                   address='Свердловская область, г. Ревда (Код ОКТМО: 00000000000), ул. Вторая, 99'),
+        portal_row(number='66-2-1-3-000309-2026', issued=SECOND, obj='Магазин', developer=DESIGNER, address=revda),
+        # Without an address an entrepreneur's conclusion is an object of its own.
+        portal_row(number='66-2-1-3-000310-2026', issued=FIRST, obj='Кафе', developer=DESIGNER, address=''),
+        portal_row(number='66-2-1-3-000311-2026', issued=SECOND, obj='Кафе', developer=DESIGNER, address=''),
+    ])
+    objects = sorted((tuple(n for n, _ in conclusions), tuple(r for _, r in conclusions))
+                     for conclusions, _ in projects_of_all(api))
+    assert objects == sorted([
+        (('66-2-1-3-000301-2026', '66-2-1-3-000302-2026'), (False, True)),
+        (('66-2-1-3-000303-2026', '66-2-1-3-000304-2026'), (False, True)),
+        (('66-2-1-3-000305-2026',), (False,)), (('66-2-1-3-000306-2026',), (False,)),
+        (('66-2-1-3-000307-2026', '66-2-1-3-000309-2026'), (False, True)), (('66-2-1-3-000308-2026',), (False,)),
+        (('66-2-1-3-000310-2026',), (False,)), (('66-2-1-3-000311-2026',), (False,)),
+    ])
+    repeats = sorted(e['title'].split('заключение ')[1].split(')')[0] for e in egrz_events(api) if e['type'] == 'project_expertise_repeat')
+    assert repeats == ['66-2-1-3-000302-2026', '66-2-1-3-000304-2026', '66-2-1-3-000309-2026']
+    towns = {p['municipality'] for p in api.get('/api/construction-projects?q=Склад').json()['items']}
+    assert towns == {'Ревда', 'Полевской'}
 
 
 def test_conclusions_loaded_out_of_order(client):
@@ -329,8 +470,13 @@ def test_file_errors(client):
     api, _ = client
     response = upload(api, export([portal_row()], header=['external_id', 'event_type', 'inn']), source='egrz')
     assert response.status_code == 400 and 'Номер заключения экспертизы' in response.json()['detail']
+    # A file with no conclusions, only the line with the time the export was made.
+    response = upload(api, export([]), source='egrz')
+    assert response.status_code == 400 and 'нет ни одной строки' in response.json()['detail']
     templates = {t['code']: t for t in api.get('/api/imports/templates').json()['templates']}
     assert templates['egrz']['format'] == 'egrz' and templates['egrz']['sources'] == [{'id': 'egrz', 'name': 'ЕГРЗ — реестр заключений экспертизы'}]
+    # The export is loaded as it is: no columns of the other templates are asked for.
+    assert all(t['requires'] == [] and t['recommends'] == [] and t['units'] == [] for t in templates['egrz']['eventTypes'])
     assert templates['gisogd']['format'] == 'events'
     assert {'commissioning_permit', 'gpzu_issued', 'land_use_changed', 'planning_documentation'} <= {
         t['code'] for t in templates['gisogd']['eventTypes']}

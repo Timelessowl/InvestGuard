@@ -91,7 +91,8 @@ export default function ConstructionPanel() {
           <p>
             Заключения государственной и негосударственной экспертизы по объектам Свердловской области из выгрузки ЕГРЗ в формате открытых
             данных: загрузите её через импорт в источник «ЕГРЗ». С компанией заключение связывается только по ИНН застройщика-юрлица;
-            жильё, объекты органов власти и учреждений, ИП и физлиц — контекст. У ИП и физлиц не хранится ни имя, ни ИНН.
+            жильё, объекты органов власти и учреждений, ИП и физлиц — контекст. У ИП и физлиц не хранится ни имя, ни ИНН, их ФИО в
+            наименовании объекта и в исправлении технической ошибки заменяются.
           </p>
         </div>
       </div>
@@ -252,9 +253,9 @@ export function ConstructionHistory({ project }: { project: ConstructionProjectD
   return (
     <div className="land-history">
       <p className="helper">
-        Заключения ищутся в реестре по номеру:{" "}
+        Карточка заключения открывается по ссылке у номера, остальные ищутся в{" "}
         <a href={project.registryUrl} target="_blank" rel="noreferrer noopener">
-          ЕГРЗ <ExternalLink size={12} aria-hidden="true" />
+          реестре ЕГРЗ <ExternalLink size={12} aria-hidden="true" />
         </a>
       </p>
       <ol>
@@ -262,7 +263,13 @@ export function ConstructionHistory({ project }: { project: ConstructionProjectD
           <li key={`c-${conclusion.id}`}>
             <span className="land-history-date">{formatDay(conclusion.issuedOn) ?? "—"}</span>
             <div>
-              <strong>№ {conclusion.number}</strong>
+              {conclusion.url ? (
+                <a href={conclusion.url} target="_blank" rel="noreferrer noopener">
+                  <strong>№ {conclusion.number}</strong> <ExternalLink size={12} aria-hidden="true" />
+                </a>
+              ) : (
+                <strong>№ {conclusion.number}</strong>
+              )}
               <span className="table-secondary">{conclusionLine(conclusion)}</span>
               {conclusion.expertName && <span className="table-secondary">Экспертиза: {conclusion.expertName}</span>}
               {conclusion.technicalError && <span className="table-secondary">Исправление: {conclusion.technicalError}</span>}

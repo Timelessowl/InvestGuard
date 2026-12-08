@@ -140,7 +140,8 @@
       "eventTypes": ["engineering_connection", "engineering_capacity_increase", "engineering_tu_issued", "engineering_contract_signed",
                      "engineering_status_changed", "engineering_connected", "engineering_refusal", "engineering_suspended",
                      "engineering_delay", "engineering_contract_terminated", "land_application", "urban_planning_document",
-                     "construction_permit", "project_expertise", "land_lot_awarded", "infrastructure_barrier"],
+                     "gpzu_issued", "land_use_changed", "planning_documentation", "construction_permit", "commissioning_permit",
+                     "project_expertise", "land_lot_awarded", "infrastructure_barrier"],
       "example": [
         {"external_id": "ПРИМЕР-1", "event_type": "infrastructure_barrier", "company_name": "ООО «Тестовый завод»", "inn": "0000001011",
          "municipality": "Ревда", "event_date": "26.11.2026", "description": "Нет подъездной дороги к участку",

@@ -1,17 +1,18 @@
 """Construction projects of the state register of expertise conclusions (ЕГРЗ, egrz.ru): reading a row of its open data
 export, the developer, events and the project store.
 
-The portal has no documented open API (its site works on an internal backend without terms of use), so rows come from the
-open data CSV that the analyst downloads on the portal and uploads as an import (imports.py, template format 'egrz').
+No API for reading the register is confirmed (the site works on an internal backend without terms of use, the API
+description on gge.ru was not readable), so rows come from the open data CSV that the analyst downloads on the portal and uploads as an import (imports.py, template format 'egrz').
 One conclusion is one event: positive or negative of a company only when the developer is a legal entity with an INN and
-the object is not housing, otherwise context. A conclusion joins a project: the same developer and object. The first
-conclusion of a project adds a 'registered' event, each later one a 'repeat' event, a changed conclusion a 'changed' one.
-Of entrepreneurs and private persons only the kind is kept: no name, INN or OGRNIP."""
+the object is not housing, otherwise context. A conclusion joins a project: the same developer, place and object. The first
+conclusion of a project adds a 'registered' event, each later one a 'repeat' event, a changed conclusion a 'changed' one;
+these follow the conclusions when they move or change order. Of entrepreneurs and private persons only the kind is kept:
+no name, INN or OGRNIP, and their names in the object text are replaced."""
 import re
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
 
-from sqlalchemy import func, or_, select, text
+from sqlalchemy import delete, func, or_, select, text, update
 from sqlalchemy.dialects.postgresql import insert
 
 from . import land
@@ -28,6 +29,8 @@ from .sources.base import EventItem
 
 REGION = '66'
 REGISTRY_URL = 'https://egrz.ru/organisation/reestr/latest'
+# Card of a conclusion: the portal's route takes the conclusion number (checked 08.12.2026).
+CARD_URL = 'https://egrz.ru/organisation/reestr/detail/'
 # Conclusion number since 2018: region-form-result-object-sequence-year, «66-2-1-3-061702-2026». Form 1 state, 2 non-state;
 # result 1 positive, 2 negative; object 1 surveys, 2 project documentation, 3 both.
 NUMBER_RE = re.compile(r'([0-9]{2})-([12])-([12])-([123])-([0-9]{4,7})-([0-9]{4})')
@@ -53,6 +56,8 @@ FIELDS = ('registry_id', 'issued_on', 'registered_on', 'result', 'expertise_form
           'developer_inn', 'developer_ogrn', 'customer_name', 'customer_inn', 'expert_name', 'expert_inn', 'budget_code',
           'technical_error', 'referenced_numbers')
 DAYS = ('issued_on', 'registered_on')
+# The export ends with a one-cell line «Дата и время генерации файла: 08.12.2026 19:04:59».
+FOOTER_RE = re.compile(r'^\s*дата\s+и\s+время\s+генерации\s+файла\s*:', re.I)
 
 
 # ---------------------------------------------------------------- columns of the open data export
@@ -140,6 +145,16 @@ def parse_day(value):
         except ValueError:
             continue
     raise ValueError(value)
+
+
+def is_footer(cells):
+    """The service line at the end of the export: only its first cell is filled."""
+    return bool(cells) and bool(FOOTER_RE.match(cells[0] or '')) and not any(cells[1:])
+
+
+def conclusion_url(number):
+    """Card of the conclusion on the portal, for numbers of the current format only."""
+    return CARD_URL + number if NUMBER_RE.fullmatch(number or '') else None
 
 
 def normal_number(value):
@@ -307,13 +322,28 @@ class Org:
 
 
 ENTREPRENEUR_RE = re.compile(r'^(?:ип\b|индивидуальн\w*\s+предпринимател)', re.I)
-# A legal form or a word that only an organisation has in its name.
+# A legal form or a word that only an organisation has in its name: a noun, not an adjective of a street («Кооперативная»).
 LEGAL_WORDS_RE = re.compile(
     r'(^|[^\w])(ооо|оао|зао|пао|нао|ао|муп|гуп|фгуп|гбу|гау|гку|мбу|мау|мку|фгбу|фгау|фгку|фку|фбу|ано|нко|тсж|тсн|снт|гк|мбоу|'
     r'маоу|мбдоу|мадоу|мкоу|мкдоу|гбоу|гаоу|гбуз|гауз)([^\w]|$)|(^|[^\w])(обществ|товариществ|кооператив|предприяти|учреждени|'
-    r'корпораци|ассоциаци|партнерств|администраци|министерств|департамент|комитет|управлени|дирекци|агентств|фонд\b|холдинг|'
-    r'университет|институт|академи|колледж|епархи|организаци|компани)')
+    r'корпораци|ассоциаци|партнерств|администраци|министерств|департамент|комитет|управлени|дирекци|агентств|фонд|холдинг|'
+    r'университет|институт|академи|колледж|епархи|организаци|компани)(?:а|о|у|е|я|и|ю|й|ом|ем|ой|ей|ам|ям|ами|ями|ах|ях|ов)?(?!\w)')
+# A commercial organisation by its legal form: never a public body or an institution, whatever its name says.
+COMMERCIAL_RE = re.compile(
+    r'(^|[^\w])(ооо|оао|зао|пао|нао|ао)([^\w]|$)|обществ\w*\s+с\s+ограниченн\w*\s+ответственност|акционерн\w*\s+обществ|'
+    r'(?:полн|коммандитн|хозяйственн)\w*\s+(?:товариществ|обществ)')
+QUOTED_RE = re.compile(r'[«"“„].*[»"”]')
 FULL_NAME_RE = re.compile(r'^[^\W\d_]+(?:-[^\W\d_]+)?\s+[^\W\d_]+\s+[^\W\d_]+(?:вич|вна|ична|чна|оглы|кызы)$')
+# Names in the object text and the technical error fix: an entrepreneur after «ИП» (also a bare surname), a full name in
+# capitals; the other forms are replaced by imports.scrub_text.
+ENTREPRENEUR_TEXT_MARK = '[ИП]'
+ENTREPRENEUR_NAME_RE = re.compile(
+    r'(?<![\w\[])(?i:ип|и\.\s?п\.|индивидуальн\w*\s+предпринимател\w*|глав\w*\s+(?:кфх|к\(ф\)х|крестьянск\w*\s+\(?фермерск\w*\)?'
+    r'\s+хозяйств\w*))\s*:?\s+(?:\[ФИО\]|[«"]?[А-ЯЁа-яё]+(?:-[А-ЯЁа-яё]+)?[»"]?(?:\s*[А-ЯЁ]\.\s?(?:[А-ЯЁ]\.)?|'
+    r'\s+[А-ЯЁа-яё]+\s+[А-ЯЁа-яё]+(?i:вич|вна|ична|чна|оглы|кызы)(?!\w))?)')
+UPPER_NAME_RE = re.compile(r'(?<!\w)[А-ЯЁ]{2,}(?:-[А-ЯЁ]{2,})?\s+[А-ЯЁ]{2,}\s+[А-ЯЁ]{2,}(?:ВИЧ|ВНА|ИЧНА|ЧНА|ОГЛЫ|КЫЗЫ)(?!\w)')
+PERSONAL_MARKS = ('[телефон]', '[e-mail]', '[ФИО]', ENTREPRENEUR_TEXT_MARK)
+TEXT_TITLES = {'object': 'Наименование объекта', 'technical_error': 'Исправление технической ошибки'}
 PUBLIC_RE = re.compile(
     r'(^|[^\w])(гку|мку|фку|фгку|гбу|мбу|фгбу|гау|мау|фгау|фбу|мбоу|маоу|мбдоу|мадоу|мкоу|мкдоу|гбоу|гаоу|гбуз|гауз)([^\w]|$)|'
     r'учреждени|администраци|министерств|департамент|^комитет|управлени\w*\s+(?:капитального|строительства|архитектур|'
@@ -356,15 +386,29 @@ def parse_org(value):
         return Org('entrepreneur')
     inn = inn.group(1) if inn and valid_inn(inn.group(1)) else None
     ogrn = ogrn.group(1) if ogrn and valid_ogrn(ogrn.group(1)) else None
-    if not LEGAL_WORDS_RE.search(key) and (FULL_NAME_RE.match(key) or not (inn or ogrn)):
-        # No legal form and a full name or no requisites: a private person (СНИЛС, name), nothing of them is kept.
+    # The name without what may follow it (an address after a comma or in brackets).
+    head = re.split(r'[,(]', key, maxsplit=1)[0].strip()
+    words = head.split()
+    named = bool(words) and FULL_NAME_RE.match(' '.join(words[:3])) and not LEGAL_WORDS_RE.search(words[0])
+    if named or (not LEGAL_WORDS_RE.search(head) and not (inn or ogrn)):
+        # Starts with a full name, or no legal form and no requisites: a private person, nothing of them is kept.
         return Org('person') if key else None
-    return Org('public' if PUBLIC_RE.search(key) else 'legal', name=name[:500] or None, inn=inn, ogrn=ogrn)
+    commercial = COMMERCIAL_RE.search(QUOTED_RE.sub(' ', key))
+    kind = 'legal' if commercial or not PUBLIC_RE.search(key) else 'public'
+    return Org(kind, name=name[:500] or None, inn=inn, ogrn=ogrn)
+
+
+def scrub_people(value, scrub_text):
+    """Free text of the export with entrepreneurs' and persons' names, phones and e-mails replaced; idempotent."""
+    value = ENTREPRENEUR_NAME_RE.sub(ENTREPRENEUR_TEXT_MARK, value)
+    value = UPPER_NAME_RE.sub('[ФИО]', value)
+    return scrub_text(value, names=True)
 
 
 def scrub_values(values, scrub_text):
     """Cells of a row before anything is stored: organisations shortened to name and requisites, of entrepreneurs and persons
-    only the kind; phones and e-mails replaced in the object text. Same cells scrubbed again stay the same."""
+    only the kind; names, phones and e-mails replaced in the object text and the technical error fix. Same cells scrubbed
+    again stay the same, with the same notes."""
     warnings = []
     for name in ORG_COLUMNS:
         if name not in values:
@@ -382,9 +426,11 @@ def scrub_values(values, scrub_text):
         values['expert_org'] = org.stored() if org and org.kind in ('legal', 'public') and org.name else ''
         if not values['expert_org']:
             del values['expert_org']
-    for name in ('object', 'technical_error'):
+    for name, title in TEXT_TITLES.items():
         if values.get(name):
-            values[name] = scrub_text(values[name])
+            values[name] = scrub_people(values[name], scrub_text)
+            if any(mark in values[name] for mark in PERSONAL_MARKS):
+                warnings.append(f'{title}: ФИО, телефоны и e-mail заменены, они не сохраняются')
     return warnings
 
 
@@ -499,8 +545,8 @@ def check_row(values, titles, today=None):
     item = EventItem(event_type=code, title=title[:500], external_id=number, company_name=own.name, inn=own.inn, ogrn=own.ogrn,
                      municipality=municipality, address=address, cadastral_number=conclusion['cadastral_number'],
                      location_precision='municipality' if known_place else None, event_date=days.get('issued_on'),
-                     status=f'{RESULTS[result]} заключение', metrics=metrics, raw=raw, details_kind='construction',
-                     details=conclusion)
+                     status=f'{RESULTS[result]} заключение', metrics=metrics, url=conclusion_url(number), raw=raw,
+                     details_kind='construction', details=conclusion)
     return item, errors, warnings
 
 
@@ -513,15 +559,22 @@ def object_key(name):
     return re.sub(r'[\W_]+', ' ', key).strip()
 
 
+def address_key(address):
+    return re.sub(r'[\W_]+', ' ', fold(plain_address(address))).strip()
+
+
 def project_key(conclusion):
-    """Same developer and object: by the developer's INN, else its name, else (entrepreneurs, persons) the place."""
-    if conclusion.get('developer_inn'):
-        who = 'inn:' + conclusion['developer_inn']
-    elif conclusion.get('developer_name'):
-        who = 'name:' + object_key(conclusion['developer_name'])
-    else:
-        who = f'{conclusion.get("developer_kind") or "unknown"}:{fold(conclusion.get("municipality"))}'
-    return sha256({'developer': who, 'object': object_key(conclusion.get('object_name'))})[:32]
+    """Same developer, place and object. An organisation is known by its INN, else its name, its object by the name within
+    the municipality. Of entrepreneurs and persons no name is kept, so theirs are grouped only on one plot (cadastral number)
+    or at one address with the same object name; without a place each conclusion is an object of its own."""
+    name = object_key(conclusion.get('object_name'))
+    if conclusion.get('developer_inn') or conclusion.get('developer_name'):
+        who = 'inn:' + conclusion['developer_inn'] if conclusion.get('developer_inn') else 'name:' + object_key(conclusion['developer_name'])
+        return sha256({'developer': who, 'municipality': fold(conclusion.get('municipality')), 'object': name})[:32]
+    place = conclusion.get('cadastral_number') or address_key(conclusion.get('address'))
+    if not place:
+        return sha256({'number': conclusion['number']})[:32]
+    return sha256({'developer': conclusion.get('developer_kind') or 'unknown', 'place': place, 'object': name})[:32]
 
 
 def column_value(name, value):
@@ -568,8 +621,40 @@ def derived_item(code, title, external_id, record, day, details):
                      municipality=record.municipality, address=record.address, cadastral_number=record.cadastral_number,
                      location_precision='municipality' if record.municipality and canonical_municipality(record.municipality)
                      == record.municipality else None, event_date=day, status=STAGES[details['stage']],
-                     raw={'template': 'egrz', 'number': record.number, 'stage': details['stage']}, details_kind='construction_link',
-                     details=details)
+                     url=conclusion_url(record.number), raw={'template': 'egrz', 'number': record.number, 'stage': details['stage']},
+                     details_kind='construction_link', details=details)
+
+
+def retract(db, source_id, external_ids):
+    """Removes project events that no longer hold. They are context events derived from the conclusions, never linked to
+    cards, and come back as new ones when they hold again."""
+    db.execute(delete(EventRecord).where(EventRecord.source_id == source_id,
+                                         EventRecord.dedup_key.in_(['id:' + value for value in external_ids])))
+
+
+def rebuild(db, source_id, project, current=None):
+    """The project's own events from its conclusions in order: 'registered' for the first, 'repeat' for each later one, and
+    the repeat flags. A conclusion that became the first loses its repeat event, a project left without conclusions is removed
+    with its 'registered' event. Returns the items to upsert; `current` is the conclusion just saved."""
+    key = project.project_key
+    records = recompute(db, project)
+    if not records:
+        retract(db, source_id, [f'project:{key}:registered'])
+        return []
+    first = records[0]
+    items = [derived_item('construction_project_registered', f'Новый объект в реестре экспертизы: {first.object_name}',
+                          f'project:{key}:registered', first, first.issued_on,
+                          {'project_id': project.id, 'conclusion_id': first.id, 'stage': 'registered'})]
+    if first.is_repeat:
+        retract(db, source_id, [f'{first.number}:repeat'])
+        first.is_repeat = False
+    for item in records[1:]:
+        if not item.is_repeat or item.id == current:
+            items.append(derived_item('project_expertise_repeat', f'Повторная экспертиза объекта ({RESULTS[item.result].lower()} '
+                                      f'заключение {item.number}): {item.object_name}', f'{item.number}:repeat', item, item.issued_on,
+                                      {'project_id': project.id, 'conclusion_id': item.id, 'stage': 'repeat'}))
+        item.is_repeat = True
+    return items
 
 
 def save_conclusion(db, event_id, details):
@@ -606,24 +691,16 @@ def save_conclusion(db, event_id, details):
     db.execute(insert(ConstructionEventRecord).values(event_id=event_id, project_id=project.id, conclusion_id=record.id, stage='result')
                .on_conflict_do_update(index_elements=['event_id'], set_={'project_id': project.id, 'conclusion_id': record.id,
                                                                          'stage': 'result'}))
+    items = []
     if previous_project and previous_project != project.id:
+        # Another object now (its name, place or developer corrected): the conclusion's events follow it, the old object
+        # is rebuilt without it.
+        db.execute(update(ConstructionEventRecord).where(ConstructionEventRecord.conclusion_id == record.id,
+                                                         ConstructionEventRecord.stage != 'registered').values(project_id=project.id))
         old = db.get(ConstructionProjectRecord, previous_project)
         if old is not None:
-            recompute(db, old)
-    records = recompute(db, project)
-    items = []
-    first = records[0]
-    items.append(derived_item('construction_project_registered', f'Новый объект в реестре экспертизы: {first.object_name}',
-                              f'project:{project.project_key}:registered', first, first.issued_on,
-                              {'project_id': project.id, 'conclusion_id': first.id, 'stage': 'registered'}))
-    for position, item in enumerate(records):
-        repeat = position > 0
-        flipped = repeat and not item.is_repeat
-        item.is_repeat = repeat
-        if repeat and (flipped or item.id == record.id):
-            items.append(derived_item('project_expertise_repeat', f'Повторная экспертиза объекта ({RESULTS[item.result].lower()} '
-                                      f'заключение {item.number}): {item.object_name}', f'{item.number}:repeat', item, item.issued_on,
-                                      {'project_id': project.id, 'conclusion_id': item.id, 'stage': 'repeat'}))
+            items += rebuild(db, source_id, old)
+    items += rebuild(db, source_id, project, record.id)
     after = state_of(record)
     if before is not None and before != after:
         changed = sorted({TRACKED[name] for name in TRACKED if before.get(name) != after.get(name)})
@@ -680,7 +757,7 @@ def conclusion_out(record):
         developerKind=record.developer_kind, developerName=record.developer_name, developerInn=record.developer_inn,
         customerName=record.customer_name, customerInn=record.customer_inn, expertName=record.expert_name, expertInn=record.expert_inn,
         budgetCode=record.budget_code, technicalError=record.technical_error, isRepeat=record.is_repeat,
-        firstSeenAt=iso(record.first_seen_at), updatedAt=iso(record.updated_at))
+        url=conclusion_url(record.number), firstSeenAt=iso(record.first_seen_at), updatedAt=iso(record.updated_at))
 
 
 def list_projects(db, object_class_code=None, result=None, municipality=None, q=None, scored_only=None, developer_inn=None,

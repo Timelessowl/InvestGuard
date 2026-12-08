@@ -224,7 +224,7 @@ export default function ImportPanel({ requestedSource }: { requestedSource: { id
             {registerExport ? (
               <p className="helper import-hint">
                 Файл выгрузки ЕГРЗ без изменений, до {formatSize(catalog.maxBytes)} и {rowCount(catalog.maxRows)}. Ненужные колонки не
-                читаются, у ИП и физлиц сохраняется только вид лица.
+                читаются, у ИП и физлиц сохраняется только вид лица, их ФИО в наименовании объекта и исправлении ошибки заменяются.
                 {selectedSource?.access && ` ${selectedSource.access}`}
               </p>
             ) : (

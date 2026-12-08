@@ -43,7 +43,8 @@ const detail = constructionProjectDetailSchema.parse({
       objectClass: "industrial", objectClassTitle: "Производство и склады", developerKind: "legal", isRepeat: false },
     { id: 2, number: "66-2-1-3-000121-2026", issuedOn: "2026-11-28", result: "positive", resultTitle: "Положительное",
       objectName: "Производственный корпус № 2", objectClass: "industrial", objectClassTitle: "Производство и склады",
-      developerKind: "legal", expertName: "ООО «Пример-Экспертиза»", isRepeat: true },
+      developerKind: "legal", expertName: "ООО «Пример-Экспертиза»", isRepeat: true,
+      url: "https://egrz.ru/organisation/reestr/detail/66-2-1-3-000121-2026" },
   ],
   events: [
     { id: 11, type: "construction_project_registered", typeTitle: "Новый объект в реестре экспертизы", stage: "registered", title: "x",
@@ -129,5 +130,9 @@ describe("construction projects", () => {
     expect(history).toContain("повторно");
     expect(history).toContain("Новый объект в реестре экспертизы");
     expect(history).toContain("https://egrz.ru/organisation/reestr/latest");
+    // The card link is shown only for the conclusion that has one; an older backend gives none.
+    expect(history).toContain('href="https://egrz.ru/organisation/reestr/detail/66-2-1-3-000121-2026"');
+    expect(history).not.toContain("reestr/detail/66-2-2-3-000120-2026");
+    expect(detail.conclusions[0].url).toBeNull();
   });
 });

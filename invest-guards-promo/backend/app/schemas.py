@@ -460,6 +460,7 @@ class ConstructionConclusion(BaseModel):
     budgetCode: str | None = None
     technicalError: str | None = None
     isRepeat: bool = False
+    url: str | None = None  # card of the conclusion on egrz.ru
     firstSeenAt: str
     updatedAt: str
 

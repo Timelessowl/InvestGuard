@@ -452,6 +452,8 @@ export const constructionConclusionSchema = z.object({
   expertName: z.string().nullable().default(null),
   technicalError: z.string().nullable().default(null),
   isRepeat: z.boolean().default(false),
+  /** Card of the conclusion on egrz.ru; null for numbers of the older format and from older backends. */
+  url: z.string().nullable().default(null),
 });
 export type ConstructionConclusion = z.infer<typeof constructionConclusionSchema>;
 export const constructionEventSchema = z.object({
