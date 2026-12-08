@@ -279,6 +279,59 @@ class ImportRowRecord(Base):
     dedup_key: Mapped[str | None] = mapped_column(Text)
 
 
+class LandLotRecord(Base):
+    """Lot of public auctions (ГИС Торги); see app/land.py."""
+    __tablename__ = 'land_lots'
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    source_id: Mapped[str] = mapped_column(Text)
+    notice_number: Mapped[str] = mapped_column(Text)
+    lot_number: Mapped[int] = mapped_column(Integer)
+    notice_version: Mapped[int | None] = mapped_column(Integer)
+    title: Mapped[str] = mapped_column(Text, server_default=text("''"))
+    bidding_type_code: Mapped[str | None] = mapped_column(Text)
+    bidding_type: Mapped[str | None] = mapped_column(Text)
+    bidding_form: Mapped[str | None] = mapped_column(Text)
+    deal_type: Mapped[str] = mapped_column(Text, server_default=text("'other'"))
+    property_type: Mapped[str] = mapped_column(Text, server_default=text("'land'"))
+    category: Mapped[str | None] = mapped_column(Text)
+    land_category: Mapped[str | None] = mapped_column(Text)
+    vri_code: Mapped[str | None] = mapped_column(Text)
+    vri_text: Mapped[str | None] = mapped_column(Text)
+    land_use_class: Mapped[str] = mapped_column(Text, server_default=text("'unknown'"))
+    municipality: Mapped[str | None] = mapped_column(Text)
+    address: Mapped[str | None] = mapped_column(Text)
+    cadastral_number: Mapped[str | None] = mapped_column(Text)
+    area_m2: Mapped[Decimal | None] = mapped_column(Numeric)
+    start_price: Mapped[Decimal | None] = mapped_column(Numeric)
+    price_unit: Mapped[str | None] = mapped_column(Text)
+    lease_years: Mapped[Decimal | None] = mapped_column(Numeric)
+    organizer_code: Mapped[str | None] = mapped_column(Text)
+    organizer_name: Mapped[str | None] = mapped_column(Text)
+    organizer_inn: Mapped[str | None] = mapped_column(Text)
+    published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    bid_end_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    status: Mapped[str] = mapped_column(Text, server_default=text("'published'"))
+    status_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    status_note: Mapped[str | None] = mapped_column(Text)
+    winner_kind: Mapped[str | None] = mapped_column(Text)
+    winner_name: Mapped[str | None] = mapped_column(Text)
+    winner_inn: Mapped[str | None] = mapped_column(Text)
+    final_price: Mapped[Decimal | None] = mapped_column(Numeric)
+    contract_number: Mapped[str | None] = mapped_column(Text)
+    contract_date: Mapped[date | None] = mapped_column(Date)
+    contract_price: Mapped[Decimal | None] = mapped_column(Numeric)
+    url: Mapped[str | None] = mapped_column(Text)
+    first_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=text('now()'))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=text('now()'))
+
+
+class LandLotEventRecord(Base):
+    __tablename__ = 'land_lot_events'
+    event_id: Mapped[int] = mapped_column(BigInteger, ForeignKey('source_events.id'), primary_key=True)
+    lot_id: Mapped[int] = mapped_column(BigInteger, ForeignKey('land_lots.id'))
+    stage: Mapped[str] = mapped_column(Text)
+
+
 class MetadataRecord(Base):
     __tablename__ = 'app_metadata'
     key: Mapped[str] = mapped_column(Text, primary_key=True)
@@ -317,7 +370,8 @@ def initialize(engine):
         sync_event_types(connection)
         validate_hiring_config()
         validate_import_templates()
-        seeded = connection.execute(text("SELECT 1 FROM app_metadata WHERE key='demo_seed_v1'")).scalar()
+        validate_land_config()
+        seeded =connection.execute(text("SELECT 1 FROM app_metadata WHERE key='demo_seed_v1'")).scalar()
         if seeded:
             return
         candidates = [Candidate.model_validate(c).model_dump() for c in json.loads((ROOT / 'seed/candidates.json').read_text())]
@@ -364,6 +418,12 @@ def validate_hiring_config():
 def validate_import_templates():
     # Templates name event types and sources name templates: a mismatch stops startup.
     from .imports import load_config
+    load_config()
+
+
+def validate_land_config():
+    # Property types and land use classes of auction lots: a broken file stops startup.
+    from .land import load_config
     load_config()
 
 
