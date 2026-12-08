@@ -144,6 +144,13 @@ def test_developer_kinds_keep_no_personal_data():
 
 
 def test_rows_scrub_people_before_storage():
+    # Scrubbed cells checked again (at confirmation) give the same event.
+    values, _ = values_of(portal_row())
+    again = dict(values)
+    construction.scrub_values(again, imports.scrub_text)
+    assert again == values
+    template, config = load_config().find('egrz'), load_config()
+    assert imports.check_row(values, template, config, titles())[0] == imports.check_row(again, template, config, titles())[0]
     values, notes = values_of(portal_row(developer=DESIGNER))
     assert values['developer'] == ENTREPRENEUR_MARK and 'Тестович' not in str(values) and SOLE_OGRNIP not in str(values)
     assert notes and 'designer' not in values

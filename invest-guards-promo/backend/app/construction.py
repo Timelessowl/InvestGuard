@@ -377,8 +377,9 @@ def scrub_values(values, scrub_text):
         if org.kind in ('entrepreneur', 'person') and name != 'customer':
             warnings.append(f'{COLUMN_INDEX[name].title[:40]}…: {DEVELOPERS[org.kind]}')
     if values.get('expert_org'):
+        # Kept in the same form as the other organisations: checked again at confirmation it reads the same.
         org = parse_org(values['expert_org'])
-        values['expert_org'] = org.name if org and org.kind in ('legal', 'public') and org.name else ''
+        values['expert_org'] = org.stored() if org and org.kind in ('legal', 'public') and org.name else ''
         if not values['expert_org']:
             del values['expert_org']
     for name in ('object', 'technical_error'):
@@ -452,7 +453,8 @@ def check_row(values, titles, today=None):
     customer = parse_org(values.get('customer'))
     if customer and customer.kind not in ('legal', 'public'):
         customer = None
-    expert_inn = re.sub(r'\D', '', values.get('expert_inn') or '') or None
+    expert = parse_org(values.get('expert_org'))
+    expert_inn = re.sub(r'\D', '', values.get('expert_inn') or '') or (expert.inn if expert else None)
     if errors:
         return None, errors, warnings
     linkable = developer.kind == 'legal' and bool(developer.inn) and scored(klass)
@@ -483,7 +485,8 @@ def check_row(values, titles, today=None):
         'developer_inn': own.inn if own.inn and len(own.inn) == 10 else None, 'developer_ogrn': own.ogrn,
         'customer_name': customer.name if customer else None,
         'customer_inn': customer.inn if customer and customer.inn and len(customer.inn) == 10 else None,
-        'expert_name': cell(values.get('expert_org'), 500), 'expert_inn': expert_inn if valid_inn(expert_inn) else None,
+        'expert_name': expert.name if expert and expert.kind in ('legal', 'public') else None,
+        'expert_inn': expert_inn if valid_inn(expert_inn) else None,
         'budget_code': cell(values.get('budget_code'), 100), 'technical_error': technical_error, 'referenced_numbers': referenced}
     form_title = {'state': 'государственной', 'non_state': 'негосударственной'}.get(form, '')
     title = f'{RESULTS[result]} заключение {form_title + " " if form_title else ""}экспертизы: {name}'
