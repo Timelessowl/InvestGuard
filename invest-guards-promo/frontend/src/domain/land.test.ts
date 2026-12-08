@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { LandLotHistory, LandLotTable } from "../components/LandLotsPanel";
 import { landLotQuery } from "../services/repository";
-import { formatArea, formatPrice, landSummary, lotFacts, lotFilters, winnerText, yearsText } from "./land";
+import { formatArea, formatPrice, landStatusOptions, landSummary, lotFacts, lotFilters, winnerText, yearsText } from "./land";
 import { eventDetailSchema, landLotDetailSchema, landLotSchema, sourceSchema } from "./models";
 
 // Synthetic lots only: organisations and INNs with region code 00.
@@ -71,7 +71,13 @@ describe("land lots", () => {
     expect(facts.price).toBe("1 900 000 ₽/год");
     expect(facts.priceLabel).toBe("итоговая цена");
     expect(facts.until).toBeNull();
+    expect(facts.auction).toBeNull();
     expect(lotFacts({ ...lot, status: "published", finalPrice: null }).until).toMatch(/^заявки до /);
+    expect(lotFacts({ ...lot, status: "published", auctionAt: "2027-01-21T04:00:00+00:00" }).auction).toMatch(/^торги 21 янв/);
+    expect(lotFacts({ ...lot, auctionAt: "2027-01-21T04:00:00+00:00", auctionEndAt: "2027-01-21T06:30:00+00:00" }).auction).toMatch(
+      /^торги прошли 21 янв/,
+    );
+    expect(landStatusOptions.find((option) => option.id === "finished")?.label).toBe("Торги не состоялись");
     expect(landSummary({ lots: 21, open: 5, industrial: 3, commercial: 4, residential: 9, awarded: 6, withInn: 2, contracts: 1, cancelled: 0 })).toEqual([
       "21 лот, открыто 5",
       "Производство 3, коммерция 4, жилая застройка 9 (не в сигналах)",
@@ -87,6 +93,8 @@ describe("land lots", () => {
 
   it("accepts new statuses, older backends and the lot of an event", () => {
     expect(landLotSchema.parse({ ...lot, status: "suspended", statusTitle: "Приостановлен" }).status).toBe("suspended");
+    expect(lot.auctionAt).toBeNull();
+    expect(landLotSchema.parse({ ...lot, regionCode: "66" }).regionCode).toBe("66");
     const source = { id: "torgi", name: "ГИС Торги", category: "Земля", schedule: "Каждые 6 часов", documents: 0, lastRun: "—", status: "active", share: 0 };
     expect(sourceSchema.parse(source).land).toBeNull();
     expect(sourceSchema.parse({ ...source, land: { lots: 3 } }).land?.lots).toBe(3);

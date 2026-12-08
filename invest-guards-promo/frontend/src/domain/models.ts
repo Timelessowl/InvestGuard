@@ -327,6 +327,10 @@ export const landLotSchema = z.object({
   organizerName: z.string().nullable().default(null),
   publishedAt: z.string().nullable().default(null),
   bidEndAt: z.string().nullable().default(null),
+  // Planned date of the auction from the notice and its actual end from the protocol.
+  auctionAt: z.string().nullable().default(null),
+  auctionEndAt: z.string().nullable().default(null),
+  regionCode: z.string().nullable().default(null),
   // Open set: an unknown status is shown as it comes instead of failing the list.
   status: z.string(),
   statusTitle: z.string(),

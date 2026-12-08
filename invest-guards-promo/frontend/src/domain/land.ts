@@ -14,7 +14,7 @@ export const landStatusOptions = [
   { id: "published", label: "Опубликован" },
   { id: "awarded", label: "Определён победитель" },
   { id: "contract", label: "Заключён договор" },
-  { id: "finished", label: "Итоги без победителя-юрлица" },
+  { id: "finished", label: "Торги не состоялись" },
   { id: "cancelled", label: "Отменён" },
 ] as const;
 // The default view leaves residential lots out: they are context, not investment signals.
@@ -77,6 +77,11 @@ export function lotFacts(lot: LandLot) {
     priceLabel: lot.finalPrice !== null ? "итоговая цена" : "начальная цена",
     term: lot.leaseYears ? yearsText(lot.leaseYears) : null,
     until: lot.status === "published" && lot.bidEndAt ? `заявки до ${formatDay(lot.bidEndAt)}` : null,
+    auction: lot.auctionEndAt
+      ? `торги прошли ${formatDay(lot.auctionEndAt)}`
+      : lot.status === "published" && lot.auctionAt
+        ? `торги ${formatDay(lot.auctionAt)}`
+        : null,
   };
 }
 

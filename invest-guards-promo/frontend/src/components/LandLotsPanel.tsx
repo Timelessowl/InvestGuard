@@ -249,6 +249,7 @@ export function LandLotTable({ lots, open, opening, onToggle }: TableProps) {
                   <td>
                     <span className={`badge ${landStatusBadge[lot.status] ?? "status-review"}`}>{lot.statusTitle}</span>
                     {facts.until && <span className="table-secondary">{facts.until}</span>}
+                    {facts.auction && <span className="table-secondary">{facts.auction}</span>}
                     {winner && <span className="table-secondary">{winner}</span>}
                   </td>
                 </tr>
