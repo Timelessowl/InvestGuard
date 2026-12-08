@@ -3,7 +3,10 @@
 A file is parsed and checked row by row into import_batches/import_rows. Nothing reaches source_events until an
 analyst confirms the batch; then the valid rows go there in one transaction as one source run, and the worker links
 them to cards by the usual rules (linking.py, policies in seed/event_types.json). Reading the CSV (encodings,
-delimiters, INN cells saved by Excel) is shared with the important organisations list (watchlist.py)."""
+delimiters, INN cells saved by Excel) is shared with the important organisations list (watchlist.py).
+
+A template of format 'egrz' takes the open data export of the expertise register as the portal gives it: its own columns
+(construction.COLUMNS), columns it does not need are skipped unread, one row is one conclusion (construction.check_row)."""
 import csv
 import io
 import json
@@ -21,7 +24,7 @@ from uuid import uuid4
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, StringConstraints
 from sqlalchemy import delete, func, insert, select, text
 
-from . import watchlist
+from . import construction, watchlist
 from .common import TZ, display_date, valid_ogrn
 from .database import ROOT, EventRecord, EventTypeRecord, ImportBatchRecord, ImportRowRecord, SourceRecord
 from .events import content_hash, dedup_key, norm_number, sanitize, upsert_events
@@ -140,16 +143,20 @@ class Template(BaseModel):
     code: Annotated[str, StringConstraints(pattern=r'^[a-z][a-z0-9_]{1,31}$')]
     title: str
     organisations: str
+    # events: our columns, a row is any event of the template's types; egrz: the expertise register export as it is
+    format: Literal['events', 'egrz'] = 'events'
     resource: str | None = None
     resourceTitle: str | None = None
     resourceAliases: list[str] = Field(default_factory=list)  # other spellings of the resource in the «resource» column
-    units: list[str] = Field(min_length=1)
+    units: list[str] = Field(default_factory=list)
     eventTypes: list[str] = Field(min_length=1)
     extraColumns: list[Literal['planned_date', 'resource']] = Field(default_factory=list)
     requireExternalId: bool = False
-    example: list[dict[ColumnName, str]] = Field(default_factory=list)
+    example: list[dict[str, str]] = Field(default_factory=list)  # keys: columns of the template
 
     def columns(self):
+        if self.format == 'egrz':
+            return dict(construction.COLUMN_INDEX)
         return {**{c.name: c for c in COLUMNS}, **{name: EXTRA_COLUMNS[name] for name in self.extraColumns}}
 
 
@@ -163,6 +170,8 @@ class Config(BaseModel):
         # INN, OGRN and cadastral numbers of the synthetic example rows: such a row is refused whatever its external_id.
         self._examples = frozenset(value.replace(' ', '') for template in self.templates for row in template.example
                                    for name in ('inn', 'ogrn', 'cadastral_number') if (value := row.get(name)))
+        self._examples |= {value for template in self.templates if template.format == 'egrz' for row in template.example
+                           for value in construction.identifiers(row)}
 
     def find(self, code):
         return next((t for t in self.templates if t.code == code), None)
@@ -219,6 +228,17 @@ def load_config(path=None):
         if rule.units is not None and not set(rule.units) <= units:
             raise ValueError(f'import_templates.json: у правила {code} единица не из шаблонов')
     for template in config.templates:
+        if template.format == 'egrz':
+            unknown = sorted(set(template.eventTypes) - types)
+            if unknown or template.units or template.resource or template.extraColumns:
+                raise ValueError(f'import_templates.json: шаблон {template.code} формата egrz — только типы событий из справочника, '
+                                 'без единиц, ресурса и дополнительных колонок')
+            extra = {name for row in template.example for name in row} - set(template.columns())
+            if extra:
+                raise ValueError(f'import_templates.json: в примере шаблона {template.code} лишние колонки {sorted(extra)}')
+            continue
+        if not template.units:
+            raise ValueError(f'import_templates.json: у шаблона {template.code} нет единиц')
         if template.resource and not template.resourceTitle:
             raise ValueError(f'import_templates.json: у шаблона {template.code} нет resourceTitle')
         for code in template.eventTypes:
@@ -289,8 +309,10 @@ class ParsedFile:
     missing: list
 
 
-def aliases():
+def aliases(template=None):
     """Header cell → column: by code (inn) or title (ИНН), case and ё do not matter."""
+    if template is not None and template.format == 'egrz':
+        return construction.aliases()
     found = {}
     for column in ALL_COLUMNS.values():
         found[watchlist.header_key(column.name)] = column.name
@@ -302,16 +324,24 @@ def quoted(names):
     return ', '.join(f'«{name}»' for name in names[:10]) + (f' и ещё {len(names) - 10}' if len(names) > 10 else '')
 
 
+def header_of(template):
+    """Header cell → its key for aliases(template)."""
+    return construction.header_name if template.format == 'egrz' else watchlist.header_key
+
+
 def read_header(header, template):
-    """{column: position} and missing template columns; unknown, personal and repeated columns refuse the file."""
+    """{column: position} and missing template columns; unknown, personal and repeated columns refuse the file. The register
+    export has many columns the template does not need: they are skipped unread, so nothing of them is stored."""
     allowed = template.columns()
-    known = aliases()
+    known, header_key = aliases(template), header_of(template)
     positions, unknown, personal, repeated = {}, [], [], []
     for position, cell in enumerate(header):
-        key = watchlist.header_key(cell)
+        key = header_key(cell)
         if not key:
             continue
         name = known.get(key)
+        if template.format == 'egrz' and name is None:
+            continue
         if name is None or name not in allowed:
             (personal if PERSONAL_RE.search(key) else unknown).append(watchlist.clean(cell, 60))
         elif name in positions:
@@ -325,6 +355,11 @@ def read_header(header, template):
         raise ImportFileError(f'Незнакомые колонки: {quoted(unknown)}. Шаблон «{template.title}» принимает: {", ".join(allowed)}.')
     if repeated:
         raise ImportFileError(f'Колонка {quoted(repeated)} встречается дважды.')
+    if template.format == 'egrz':
+        absent = [construction.COLUMN_INDEX[name].title for name in construction.REQUIRED_COLUMNS if name not in positions]
+        if absent:
+            raise ImportFileError(f'Нет колонок {quoted(absent)}: это не выгрузка ЕГРЗ в формате открытых данных. Скачайте её на '
+                                  'портале кнопкой «Скачать в формате открытых данных» и загрузите без изменений.')
     return positions, [name for name in allowed if name not in positions]
 
 
@@ -384,9 +419,12 @@ def parse_file(data, template):
         content, encoding = watchlist.decode(data)
     except watchlist.WatchlistError as error:
         raise ImportFileError(str(error)) from None
-    known = aliases()
-    found = watchlist.locate_header(content, lambda row: row if 'event_type' in {known.get(watchlist.header_key(c)) for c in row}
-                                    else None)
+    known, header_key = aliases(template), header_of(template)
+    marker = 'number' if template.format == 'egrz' else 'event_type'
+    found = watchlist.locate_header(content, lambda row: row if marker in {known.get(header_key(c)) for c in row} else None)
+    if found is None and template.format == 'egrz':
+        raise ImportFileError('Не найден заголовок с колонкой «Номер заключения экспертизы». Загрузите выгрузку ЕГРЗ в формате '
+                              'открытых данных (CSV) без изменений.')
     if found is None:
         raise ImportFileError('Не найден заголовок с колонкой event_type. Скачайте CSV-шаблон и заполните его: первая строка — '
                               'названия колонок, разделитель «;», «,» или табуляция.')
@@ -406,7 +444,7 @@ def parse_file(data, template):
                 raise ImportFileError(f'В файле больше {limit} строк с данными: разделите его на части.')
             values = {name: cells[position] for name, position in positions.items() if position < len(cells) and cells[position]}
             row = Row(line=index + 1, data=values)
-            if any(cell for position, cell in enumerate(cells) if position not in used):
+            if template.format == 'events' and any(cell for position, cell in enumerate(cells) if position not in used):
                 row.errors.append('значения вне колонок шаблона (лишний разделитель или колонка без заголовка)')
             rows.append(row)
     except csv.Error as error:
@@ -488,6 +526,8 @@ def other_region(value):
 def check_row(values, template, config, titles, today=None):
     """(EventItem or None, errors, warnings) for the cleaned values of one row; all problems are reported together.
     The event keeps normalised values in raw, so the same record saved with other formatting is not a change."""
+    if template.format == 'egrz':
+        return check_egrz(values, config, titles, today)
     today = today or datetime.now(TZ).date()
     columns = template.columns()
     errors, warnings = [], []
@@ -650,10 +690,17 @@ def check_row(values, template, config, titles, today=None):
     return item, errors, warnings
 
 
+def check_egrz(values, config, titles, today=None):
+    """A row of the expertise register export; synthetic example rows are refused."""
+    if (values.get('number') or '').strip().upper().startswith(EXAMPLE_PREFIX) or config.is_example(*construction.identifiers(values)):
+        return None, [EXAMPLE_ERROR], []
+    return construction.check_row(values, titles, today)
+
+
 def check_rows(rows, template, config, titles, today=None):
     """Scrubs contacts and checks each row; of a private person's application only the row number and the reason stay."""
     for row in rows:
-        notes = scrub_row(row.data)
+        notes = construction.scrub_values(row.data, scrub_text) if template.format == 'egrz' else scrub_row(row.data)
         item, errors, warnings = check_row(row.data, template, config, titles, today)
         personal = [error for error in errors if error in PERSON_ERRORS]
         if personal:
@@ -912,10 +959,11 @@ def templates_info(db):
     sources = [r.payload for r in db.scalars(select(SourceRecord).order_by(SourceRecord.id)) if r.payload.get('kind') == 'import']
     result = []
     for template in config.templates:
-        rules = config.rules
+        rules = {code: config.rules.get(code) or EventRule() for code in template.eventTypes}
         result.append({
             'code': template.code, 'title': template.title, 'organisations': template.organisations, 'resource': template.resource,
             'resourceTitle': template.resourceTitle, 'units': template.units, 'requireExternalId': template.requireExternalId,
+            'format': template.format,
             'columns': [{'name': c.name, 'title': c.title, 'help': c.help} for c in template.columns().values()],
             'eventTypes': [{'code': code, 'title': titles.get(code, code), 'polarity': polarity.get(code, 'neutral'),
                             'requires': rules[code].requires, 'recommends': rules[code].recommends,
@@ -935,7 +983,8 @@ def template_csv(code):
     output = io.StringIO(newline='')
     output.write('﻿')
     writer = csv.writer(output, delimiter=';', lineterminator='\r\n')
-    writer.writerow(columns)
+    # The register export is uploaded as the portal gives it: its template repeats the portal's headers.
+    writer.writerow([template.columns()[name].title for name in columns] if template.format == 'egrz' else columns)
     for row in template.example:
         writer.writerow([row.get(name, '') for name in columns])
     return output.getvalue()

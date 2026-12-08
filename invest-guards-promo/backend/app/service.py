@@ -90,8 +90,10 @@ def list_sources(db):
         'SELECT DISTINCT ON (source_id) * FROM source_runs ORDER BY source_id, started_at DESC, id DESC'))}
     states = {state.source_id: state for state in db.scalars(select(SyncStateRecord))}
     hiring = hiring_stats(db)
+    from .construction import construction_stats
     from .land import land_stats
     lots = land_stats(db)
+    projects = construction_stats(db)
     all_signals = sum(signals for _, signals in counts.values()) or 1
     result = []
     for record in db.scalars(select(SourceRecord).order_by(SourceRecord.id)):
@@ -107,7 +109,8 @@ def list_sources(db):
             'lastRunStats': {key: iso_value(getattr(run, field)) for key, field in RUN_FIELDS.items()} if run else None,
             'lastCheck': {'ok': state.last_check_ok, 'message': state.last_check_message, 'checkedAt': state.last_check_at.isoformat()}
             if state and state.last_check_at else None, 'hiring': hiring.get(record.id),
-            'land': lots.get(record.id, {}) if record.payload.get('kind') == 'torgi' else None}))
+            'land': lots.get(record.id, {}) if record.payload.get('kind') == 'torgi' else None,
+            'construction': projects.get(record.id, {}) if 'egrz' in (record.payload.get('options') or {}).get('templates', []) else None}))
     return result
 
 

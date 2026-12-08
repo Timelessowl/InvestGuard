@@ -103,7 +103,7 @@ def checker(code):
 def test_config_is_consistent_and_examples_are_refused():
     config = load_config()
     types = {t['code']: t for t in json.loads((ROOT / 'seed/event_types.json').read_text())}
-    assert {t.code for t in config.templates} == {'rosseti', 'gas', 'water', 'heat', 'municipal', 'gisogd', 'generic'}
+    assert {t.code for t in config.templates} == {'rosseti', 'gas', 'water', 'heat', 'municipal', 'gisogd', 'egrz', 'generic'}
     for code in ('engineering_refusal', 'engineering_suspended', 'engineering_delay', 'engineering_contract_terminated'):
         assert types[code]['polarity'] == 'negative' and types[code]['linkPolicy'] == 'company'
     for code in ('engineering_connection', 'engineering_capacity_increase', 'engineering_tu_issued', 'engineering_contract_signed',

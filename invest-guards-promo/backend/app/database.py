@@ -346,6 +346,75 @@ class LandLotExclusionRecord(Base):
     seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=text('now()'))
 
 
+class ConstructionProjectRecord(Base):
+    """Construction object of the expertise register (ЕГРЗ); see app/construction.py."""
+    __tablename__ = 'construction_projects'
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    source_id: Mapped[str] = mapped_column(Text)
+    project_key: Mapped[str] = mapped_column(Text)
+    object_name: Mapped[str] = mapped_column(Text, server_default=text("''"))
+    address: Mapped[str | None] = mapped_column(Text)
+    municipality: Mapped[str | None] = mapped_column(Text)
+    functional_purpose: Mapped[str | None] = mapped_column(Text)
+    object_class: Mapped[str] = mapped_column(Text, server_default=text("'unknown'"))
+    work_type: Mapped[str | None] = mapped_column(Text)
+    developer_kind: Mapped[str] = mapped_column(Text, server_default=text("'unknown'"))
+    developer_name: Mapped[str | None] = mapped_column(Text)
+    developer_inn: Mapped[str | None] = mapped_column(Text)
+    developer_ogrn: Mapped[str | None] = mapped_column(Text)
+    conclusions: Mapped[int] = mapped_column(Integer, server_default=text('0'))
+    first_conclusion_on: Mapped[date | None] = mapped_column(Date)
+    last_conclusion_on: Mapped[date | None] = mapped_column(Date)
+    latest_number: Mapped[str | None] = mapped_column(Text)
+    latest_result: Mapped[str | None] = mapped_column(Text)
+    first_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=text('now()'))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=text('now()'))
+
+
+class ConstructionConclusionRecord(Base):
+    """Expertise conclusion of the register, one row per conclusion number."""
+    __tablename__ = 'construction_conclusions'
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    source_id: Mapped[str] = mapped_column(Text)
+    number: Mapped[str] = mapped_column(Text)
+    project_id: Mapped[int] = mapped_column(BigInteger, ForeignKey('construction_projects.id'))
+    registry_id: Mapped[str | None] = mapped_column(Text)
+    issued_on: Mapped[date | None] = mapped_column(Date)
+    registered_on: Mapped[date | None] = mapped_column(Date)
+    result: Mapped[str] = mapped_column(Text)
+    expertise_form: Mapped[str | None] = mapped_column(Text)
+    expertise_object: Mapped[str | None] = mapped_column(Text)
+    object_name: Mapped[str] = mapped_column(Text, server_default=text("''"))
+    address: Mapped[str | None] = mapped_column(Text)
+    municipality: Mapped[str | None] = mapped_column(Text)
+    cadastral_number: Mapped[str | None] = mapped_column(Text)
+    functional_purpose: Mapped[str | None] = mapped_column(Text)
+    object_class: Mapped[str] = mapped_column(Text, server_default=text("'unknown'"))
+    work_type: Mapped[str | None] = mapped_column(Text)
+    developer_kind: Mapped[str] = mapped_column(Text, server_default=text("'unknown'"))
+    developer_name: Mapped[str | None] = mapped_column(Text)
+    developer_inn: Mapped[str | None] = mapped_column(Text)
+    developer_ogrn: Mapped[str | None] = mapped_column(Text)
+    customer_name: Mapped[str | None] = mapped_column(Text)
+    customer_inn: Mapped[str | None] = mapped_column(Text)
+    expert_name: Mapped[str | None] = mapped_column(Text)
+    expert_inn: Mapped[str | None] = mapped_column(Text)
+    budget_code: Mapped[str | None] = mapped_column(Text)
+    technical_error: Mapped[str | None] = mapped_column(Text)
+    referenced_numbers: Mapped[list] = mapped_column(JSONB, server_default=text("'[]'::jsonb"))
+    is_repeat: Mapped[bool] = mapped_column(Boolean, server_default=text('false'))
+    first_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=text('now()'))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=text('now()'))
+
+
+class ConstructionEventRecord(Base):
+    __tablename__ = 'construction_events'
+    event_id: Mapped[int] = mapped_column(BigInteger, ForeignKey('source_events.id'), primary_key=True)
+    project_id: Mapped[int] = mapped_column(BigInteger, ForeignKey('construction_projects.id'))
+    conclusion_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey('construction_conclusions.id'))
+    stage: Mapped[str] = mapped_column(Text)
+
+
 class MetadataRecord(Base):
     __tablename__ = 'app_metadata'
     key: Mapped[str] = mapped_column(Text, primary_key=True)

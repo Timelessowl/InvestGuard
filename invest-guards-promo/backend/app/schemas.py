@@ -171,6 +171,18 @@ class LandStats(BaseModel):
     cancelled: int = 0
 
 
+class ConstructionStats(BaseModel):
+    """Expertise register sources (ЕГРЗ): objects, conclusions, positive and negative, objects with repeat expertise, housing,
+    objects whose developer has an INN."""
+    projects: int = 0
+    conclusions: int = 0
+    positive: int = 0
+    negative: int = 0
+    repeats: int = 0
+    residential: int = 0
+    withInn: int = 0
+
+
 class DataSource(BaseModel):
     id: str
     name: str
@@ -197,6 +209,7 @@ class DataSource(BaseModel):
     lastCheck: dict | None = None
     hiring: HiringStats | None = None
     land: LandStats | None = None
+    construction: ConstructionStats | None = None
     lastRun: str
     lastRunAt: str | None = None
     lastError: str | None = None
@@ -389,6 +402,96 @@ class LandReference(BaseModel):
     statuses: list[LandReferenceItem]
 
 
+class ConstructionProject(BaseModel):
+    """Object of the expertise register: its developer and its latest conclusion. Of entrepreneurs and private persons only
+    the kind is kept."""
+    id: int
+    sourceId: str
+    objectName: str
+    address: str | None = None
+    municipality: str | None = None
+    functionalPurpose: str | None = None
+    objectClass: str
+    objectClassTitle: str
+    # False: housing, kept as context and never an investment signal
+    scored: bool = True
+    workType: str | None = None
+    developerKind: str
+    developerKindTitle: str
+    developerName: str | None = None
+    developerInn: str | None = None
+    developerOgrn: str | None = None
+    conclusionCount: int
+    firstConclusionOn: str | None = None
+    lastConclusionOn: str | None = None
+    latestNumber: str | None = None
+    latestResult: str | None = None
+    latestResultTitle: str | None = None
+    firstSeenAt: str
+    updatedAt: str
+
+
+class ConstructionConclusion(BaseModel):
+    id: int
+    number: str
+    issuedOn: str | None = None
+    registeredOn: str | None = None
+    result: str
+    resultTitle: str
+    expertiseForm: str | None = None
+    expertiseFormTitle: str | None = None
+    expertiseObject: str | None = None
+    expertiseObjectTitle: str | None = None
+    objectName: str
+    address: str | None = None
+    municipality: str | None = None
+    cadastralNumber: str | None = None
+    functionalPurpose: str | None = None
+    objectClass: str
+    objectClassTitle: str
+    workType: str | None = None
+    developerKind: str
+    developerName: str | None = None
+    developerInn: str | None = None
+    customerName: str | None = None
+    customerInn: str | None = None
+    expertName: str | None = None
+    expertInn: str | None = None
+    budgetCode: str | None = None
+    technicalError: str | None = None
+    isRepeat: bool = False
+    firstSeenAt: str
+    updatedAt: str
+
+
+class ConstructionEvent(BaseModel):
+    id: int
+    type: str
+    typeTitle: str
+    stage: str
+    title: str
+    eventDate: str | None
+    status: str | None
+    companyName: str | None
+    inn: str | None
+    processingStatus: str
+    conclusionNumber: str | None = None
+
+
+class ConstructionProjectDetail(ConstructionProject):
+    conclusions: list[ConstructionConclusion]
+    events: list[ConstructionEvent]
+    # The register's search page: the export has no link to a conclusion, it is found there by its number.
+    registryUrl: str
+
+
+class ConstructionProjectPage(BaseModel):
+    items: list[ConstructionProject]
+    total: int
+    limit: int
+    offset: int
+
+
 class EventDetail(EventOut):
     sourceCompanyId: str | None
     raw: dict
@@ -397,6 +500,8 @@ class EventDetail(EventOut):
     versions: list[EventVersion]
     # Auction lot the event belongs to (ГИС Торги), absent for other sources.
     lot: LandLot | None = None
+    # Object of the expertise register (ЕГРЗ) the event belongs to.
+    project: ConstructionProject | None = None
 
 
 class EventPage(BaseModel):
@@ -596,6 +701,8 @@ class ImportTemplateInfo(BaseModel):
     resourceTitle: str | None
     units: list[str]
     requireExternalId: bool
+    # events: our columns; egrz: the expertise register export uploaded as the portal gives it
+    format: Literal['events', 'egrz'] = 'events'
     columns: list[ImportColumnInfo]
     eventTypes: list[ImportEventTypeInfo]
     sources: list[ImportSourceRef]
