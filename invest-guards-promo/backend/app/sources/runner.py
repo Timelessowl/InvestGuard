@@ -136,6 +136,7 @@ def _run(db, source_id, payload, http, trigger):
             # Saved with the first batch; a run that fails before it leaves the start to the next run.
             if state.snapshot_started_at is None:
                 state.snapshot_started_at = run.started_at
+            adapter.attach(db)
             completed = False
             for batch in adapter.fetch(state.sync_cursor):
                 write_batch(db, source_id, batch, stats)

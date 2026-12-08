@@ -158,6 +158,19 @@ class HiringStats(BaseModel):
     activeSignals: int = 0
 
 
+class LandStats(BaseModel):
+    """Auction sources (ГИС Торги): stored lots, open ones, by land use, winners with an INN, contracts, cancellations."""
+    lots: int = 0
+    open: int = 0
+    industrial: int = 0
+    commercial: int = 0
+    residential: int = 0
+    awarded: int = 0
+    withInn: int = 0
+    contracts: int = 0
+    cancelled: int = 0
+
+
 class DataSource(BaseModel):
     id: str
     name: str
@@ -183,6 +196,7 @@ class DataSource(BaseModel):
     lastRunStats: RunStats | None = None
     lastCheck: dict | None = None
     hiring: HiringStats | None = None
+    land: LandStats | None = None
     lastRun: str
     lastRunAt: str | None = None
     lastError: str | None = None
@@ -282,12 +296,103 @@ class EventVersion(BaseModel):
     raw: dict
 
 
+class LandLot(BaseModel):
+    """Lot of public auctions with its current status; winner fields only for a legal entity with an INN."""
+    id: int
+    sourceId: str
+    noticeNumber: str
+    lotNumber: int
+    noticeVersion: int | None = None
+    title: str
+    biddingTypeCode: str | None = None
+    biddingType: str | None = None
+    biddingForm: str | None = None
+    dealType: str
+    dealTitle: str
+    propertyType: str
+    propertyTitle: str
+    category: str | None = None
+    landCategory: str | None = None
+    vriCode: str | None = None
+    vriText: str | None = None
+    landUseClass: str
+    landUseTitle: str
+    # False: residential lots, kept as context and never counted as investment signals
+    scored: bool = True
+    municipality: str | None = None
+    address: str | None = None
+    cadastralNumber: str | None = None
+    areaM2: float | None = None
+    startPrice: float | None = None
+    priceUnit: str | None = None
+    leaseYears: float | None = None
+    organizerName: str | None = None
+    organizerInn: str | None = None
+    publishedAt: str | None = None
+    bidEndAt: str | None = None
+    status: str
+    statusTitle: str
+    statusAt: str | None = None
+    statusNote: str | None = None
+    winnerKind: str | None = None
+    winnerName: str | None = None
+    winnerInn: str | None = None
+    finalPrice: float | None = None
+    contractNumber: str | None = None
+    contractDate: str | None = None
+    contractPrice: float | None = None
+    url: str | None = None
+    firstSeenAt: str
+    updatedAt: str
+
+
+class LandLotEvent(BaseModel):
+    id: int
+    type: str
+    typeTitle: str
+    stage: str
+    title: str
+    eventDate: str | None
+    status: str | None
+    companyName: str | None
+    inn: str | None
+    processingStatus: str
+    url: str | None
+
+
+class LandLotDetail(LandLot):
+    events: list[LandLotEvent]
+
+
+class LandLotPage(BaseModel):
+    items: list[LandLot]
+    total: int
+    limit: int
+    offset: int
+
+
+class LandReferenceItem(BaseModel):
+    code: str
+    title: str
+    scored: bool | None = None
+    land: bool | None = None
+
+
+class LandReference(BaseModel):
+    classes: list[LandReferenceItem]
+    propertyTypes: list[LandReferenceItem]
+    deals: list[LandReferenceItem]
+    statuses: list[LandReferenceItem]
+
+
 class EventDetail(EventOut):
     sourceCompanyId: str | None
     raw: dict
     duplicateOf: int | None
     links: list[EventCandidateLink]
     versions: list[EventVersion]
+    # Auction lot the event belongs to (ГИС Торги), absent for other sources.
+    lot: LandLot | None = None
 
 
 class EventPage(BaseModel):

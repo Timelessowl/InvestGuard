@@ -5,11 +5,10 @@ from .base import (Batch, EventItem, SourceAccessDenied, SourceAdapter, SourceDa
                    SourceRateLimited)
 
 REGISTRY: dict[str, type[SourceAdapter]] = {}
-MODULES = ('news', 'imports', 'trudvsem', 'derived')
+MODULES = ('news', 'imports', 'trudvsem', 'torgi', 'derived')
 # Kinds reserved for later prompts: shown as "not configured", never as a working integration.
 PLANNED = {
     'hh': 'Адаптер HeadHunter не подключён: нужен доступ к API hh.ru.',
-    'torgi': 'Адаптер ГИС Торги ещё не подключён.',
     'egrz': 'Адаптер ЕГРЗ ещё не подключён.',
 }
 

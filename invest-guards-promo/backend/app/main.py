@@ -19,7 +19,7 @@ from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
 from . import service, umami
-from . import events, imports, service, watchlist
+from . import events, imports, land, service, watchlist
 from .agent import Agent
 from .auth import AuthSettings
 from .collectors import collect_source
@@ -31,7 +31,7 @@ from .net import http_client
 from .pipeline import process_pending, stage_counts
 from .schemas import (Candidate, CandidatePatch, CandidateView, ChatReply, ChatRequest, CollectResult, DataSource, DocumentOut,
                       EventDetail, EventOut, EventPage, EventType, ExportResult, FocusUsage, ImportBatch, ImportBatchDetail, ImportConfirm,
-                      ImportTemplates, LlmUsage, NewSignal, PilotAnalytics, ProcessingStatus, RiskCheckRequest, SourceCheck, SourceRun,
+                      ImportTemplates, LandLotDetail, LandLotPage, LandReference, LlmUsage, NewSignal, PilotAnalytics, ProcessingStatus, RiskCheckRequest, SourceCheck, SourceRun,
                       State, WatchlistCleared, WatchlistImportReport, WatchlistOverview)
 from .worker import start_background
 
@@ -258,7 +258,31 @@ def create_app(database_url=None, llm_transport=None, fetch_transport=None, llm_
 
     @app.get('/api/events/{event_id}', response_model=EventDetail)
     def event_detail(event_id: int = Path(ge=1, le=2 ** 63 - 1), db: Session = Depends(session)):
-        return events.get_event(db, event_id)
+        detail = events.get_event(db, event_id)
+        detail.lot = land.lot_for_event(db, event_id)
+        return detail
+
+    @app.get('/api/land-lots', response_model=LandLotPage,
+             description='Лоты торгов по земле и нежилой недвижимости (ГИС Торги) с текущим статусом. Победитель — только юрлицо с ИНН.')
+    def land_lots(land_class: str | None = Query(None, alias='class', max_length=32, description='Класс назначения: industrial, '
+                                                                                                    'commercial, residential…'),
+                  status: Literal['published', 'cancelled', 'finished', 'awarded', 'contract'] | None = None,
+                  property_type: str | None = Query(None, alias='property', max_length=32),
+                  deal: Literal['sale', 'lease', 'development', 'concession', 'other'] | None = None,
+                  municipality: str | None = Query(None, max_length=120), q: str | None = Query(None, max_length=200),
+                  scored: bool | None = Query(None, description='false — только жилая застройка, true — всё остальное'),
+                  winner: bool | None = Query(None, description='true — только с победителем-юрлицом'),
+                  source: str | None = Query(None, max_length=100), limit: int = Query(50, ge=1, le=200),
+                  offset: int = Query(0, ge=0, le=1_000_000), db: Session = Depends(session)):
+        return land.list_lots(db, land_class, status, property_type, deal, municipality, q, scored, source, winner, limit, offset)
+
+    @app.get('/api/land-lots/reference', response_model=LandReference, description='Классы назначения, типы имущества, сделки и статусы.')
+    def land_reference():
+        return land.config_json()
+
+    @app.get('/api/land-lots/{lot_id}', response_model=LandLotDetail, description='Лот с хронологией событий.')
+    def land_lot(lot_id: int = Path(ge=1, le=2 ** 63 - 1), db: Session = Depends(session)):
+        return land.get_lot(db, lot_id)
 
     @app.get('/api/candidates/{candidate_id}/events', response_model=list[EventOut])
     def candidate_events(candidate_id: str, db: Session = Depends(session)):
