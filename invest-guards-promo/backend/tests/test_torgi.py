@@ -291,10 +291,10 @@ def test_repeated_processing_changes_nothing(database_url, pauses, clock):
             assert not list(db.scalars(select(EventVersionRecord)))
 
 
-def test_lot_change_winner_and_contract(database_url, pauses, clock):
+def test_lot_change_winner_and_contract(sample_database_url, pauses, clock):
     fake = FakeTorgi()
     first_day(fake)
-    with api_client(make_api(database_url, fake)) as api:
+    with api_client(make_api(sample_database_url, fake)) as api:
         run(api)
         changed = land_lot(1, years=10, price='1500000.00')
         fake.publish('notice', '20261206', fake.entry('notice', 'notice', N1, notice(
@@ -673,7 +673,7 @@ def test_stored_lots_are_read_outside_the_runner_transaction(database_url, clock
     assert len(locks) >= 5 and set(locks) == {0}, locks
 
 
-def test_legal_participants_and_lots_of_unknown_use(database_url, pauses, clock):
+def test_legal_participants_and_lots_of_unknown_use(sample_database_url, pauses, clock):
     """Admitted participants that are legal entities with an INN are named in context events; persons and entrepreneurs
     only counted. A legal winner of a lot of unknown use is linked, with a note to check the use."""
     fake = FakeTorgi()
@@ -683,7 +683,7 @@ def test_legal_participants_and_lots_of_unknown_use(database_url, pauses, clock)
                  fake.entry('protocol', 'protocolResults', f'{N2}00101', protocol(N2, 1, None, [LEGAL, DEVELOPER])),
                  fake.entry('protocol', 'protocolResults', f'{N6}00101', protocol(
                      N6, 1, LEGAL, name='Земельный участок с кадастровым номером 66:41:0000000:9, г. Екатеринбург')))
-    with api_client(make_api(database_url, fake)) as api:
+    with api_client(make_api(sample_database_url, fake)) as api:
         result = run(api)
         assert result['status'] == 'ok', result
         found = events(api)

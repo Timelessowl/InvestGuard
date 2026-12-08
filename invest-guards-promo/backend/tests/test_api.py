@@ -10,22 +10,23 @@ INPUT = {'company': 'ООО «Тестовый проект»', 'city': 'Ека�
          'signal': 'Компания планирует построить новый склад', 'source': 'Пресс-релиз компании'}
 
 
-def test_seed_and_restart_preserve_changes(client):
-    api, url = client
-    assert api.get('/api/health').json()['database'] == 'ok'
-    state = api.get('/api/state').json()
-    assert len(state['candidates']) == 6
-    assert len(state['sources']) == 37 and {'oblgazeta', 'rbc', 'stroygaz', 'dzen', 'dk', 'tass', 'torgi', 'egrz'} <= {s['id'] for s in state['sources']}
-    assert next(s for s in state['sources'] if s['id'] == 'dzen')['kind'] == 'dzen'
-    assert state['pipeline']['usage']['configured'] is False
-    assert state['pilotAnalytics']['confirmationRate'] == '41%'
-    assert state['candidates'][0]['location']['precision'] == 'municipality'
-    api.patch('/api/candidates/INV-0261', json={'owner': 'М. Орлова', 'status': 'approved'})
-    with api_client(create_app(url, worker=False)) as restarted:
-        card = restarted.get('/api/candidates/INV-0261').json()
+def test_new_database_has_no_demo_cards_and_restart_preserves_changes(database_url):
+    with api_client(create_app(database_url, worker=False)) as api:
+        assert api.get('/api/health').json()['database'] == 'ok'
+        state = api.get('/api/state').json()
+        assert state['candidates'] == []
+        assert len(state['sources']) == 37 and {'oblgazeta', 'rbc', 'stroygaz', 'dzen', 'dk', 'tass', 'torgi', 'egrz'} <= {s['id'] for s in state['sources']}
+        assert next(s for s in state['sources'] if s['id'] == 'dzen')['kind'] == 'dzen'
+        assert state['pipeline']['usage']['configured'] is False
+        assert state['pilotAnalytics']['confirmationRate'] == '41%'
+        card_id = api.post('/api/candidates', json=INPUT).json()['id']
+        assert api.patch(f'/api/candidates/{card_id}', json={'owner': 'М. Орлова', 'status': 'approved'}).status_code == 200
+    with api_client(create_app(database_url, worker=False)) as restarted:
+        card, = restarted.get('/api/candidates').json()
+        assert card['id'] == card_id
+        assert card['origin'] == 'manual'
         assert card['owner'] == 'М. Орлова'
         assert card['status'] == 'approved'
-        assert len(restarted.get('/api/candidates').json()) == 6
 
 
 def test_concurrent_creates_and_patches(client):

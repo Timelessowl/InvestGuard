@@ -9,7 +9,7 @@ from sqlalchemy.dialects.postgresql import ARRAY, JSONB, UUID
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker
 
 from .common import schedule_label
-from .schemas import Candidate, EventTypeConfig, PilotAnalytics, SourceConfig
+from .schemas import EventTypeConfig, PilotAnalytics, SourceConfig
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -508,7 +508,7 @@ def make_engine(url=None):
 
 
 def initialize(engine):
-    # Migrations and first-time demo seed form one transaction, serialized across startups.
+    # Migrations and initial reference data form one transaction, serialized across startups.
     with engine.begin() as connection:
         connection.execute(text('SELECT pg_advisory_xact_lock(1847301)'))
         connection.execute(text('CREATE TABLE IF NOT EXISTS schema_versions (version TEXT PRIMARY KEY)'))
@@ -524,13 +524,9 @@ def initialize(engine):
         validate_hiring_config()
         validate_import_templates()
         validate_land_config()
-        seeded =connection.execute(text("SELECT 1 FROM app_metadata WHERE key='demo_seed_v1'")).scalar()
-        if seeded:
-            return
-        candidates = [Candidate.model_validate(c).model_dump() for c in json.loads((ROOT / 'seed/candidates.json').read_text())]
-        analytics = PilotAnalytics.model_validate_json((ROOT / 'seed/analytics.json').read_text()).model_dump()
-        connection.execute(CandidateRecord.__table__.insert(), [{'number': int(c['id'].split('-')[1]), 'payload': c} for c in candidates])
-        connection.execute(MetadataRecord.__table__.insert(), [{'key': 'pilot_analytics', 'payload': analytics}, {'key': 'demo_seed_v1', 'payload': {'version': 1}}])
+        if not connection.execute(text("SELECT 1 FROM app_metadata WHERE key='pilot_analytics'")).scalar():
+            analytics = PilotAnalytics.model_validate_json((ROOT / 'seed/analytics.json').read_text()).model_dump()
+            connection.execute(MetadataRecord.__table__.insert(), {'key': 'pilot_analytics', 'payload': analytics})
 
 
 def sync_sources(connection):

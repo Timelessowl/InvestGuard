@@ -1,14 +1,17 @@
 """API integration tests use a disposable PostgreSQL database, never the demo database."""
+import json
 import os
+from pathlib import Path
 from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import text
 
-from app.database import make_engine
+from app.database import CandidateRecord, initialize, make_engine
 from app.llm import LlmSettings
 from app.main import create_app
+from app.schemas import Candidate
 
 USERNAME = 'poc_user'
 PASSWORD = os.environ.get('AUTH_PASSWORD') or 'local-test'
@@ -42,7 +45,25 @@ def database_url():
         admin.dispose()
 
 
+def sample_candidates():
+    return json.loads((Path(__file__).parent / 'fixtures/demo_candidates.json').read_text())
+
+
 @pytest.fixture
-def client(database_url):
-    with api_client(create_app(database_url, worker=False, llm_settings=LlmSettings())) as api:
-        yield api, database_url
+def sample_database_url(database_url):
+    engine = make_engine(database_url)
+    try:
+        initialize(engine)
+        cards = [Candidate.model_validate(card) for card in sample_candidates()]
+        with engine.begin() as connection:
+            connection.execute(CandidateRecord.__table__.insert(),
+                               [{'number': int(card.id.split('-')[1]), 'payload': card.model_dump()} for card in cards])
+    finally:
+        engine.dispose()
+    return database_url
+
+
+@pytest.fixture
+def client(sample_database_url):
+    with api_client(create_app(sample_database_url, worker=False, llm_settings=LlmSettings())) as api:
+        yield api, sample_database_url

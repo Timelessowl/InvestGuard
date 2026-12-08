@@ -438,10 +438,10 @@ def test_card_marks_and_event_filter(client):
     assert api.get('/api/events?watchlist=true').json()['total'] == 0
 
 
-def test_list_stays_out_of_assistant_export_and_logs(database_url, caplog):
+def test_list_stays_out_of_assistant_export_and_logs(sample_database_url, caplog):
     from test_pipeline import make_api
     caplog.set_level(logging.DEBUG)
-    app, llm = make_api(database_url)
+    app, llm = make_api(sample_database_url)
     with api_client(app) as api:
         post_csv(api, csv_bytes(MINISTRY_ROWS))
         set_card(api.app.state.sessions, 'INV-0254', inn=A)

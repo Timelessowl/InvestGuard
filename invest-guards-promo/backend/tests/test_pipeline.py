@@ -140,8 +140,8 @@ def test_budget_stops_processing(database_url):
         assert not any(c['origin'] == 'ai' for c in api.get('/api/candidates').json())
 
 
-def test_chat_uses_tools_and_reports_changes(database_url):
-    app, llm = make_api(database_url)
+def test_chat_uses_tools_and_reports_changes(sample_database_url):
+    app, llm = make_api(sample_database_url)
     with api_client(app) as api:
         reply = api.post('/api/chat', json={'messages': [{'role': 'user', 'content': 'Что есть по Ревде?'}]}).json()
         assert reply['reply'] == 'Найдена карточка INV-0254.' and not reply['changed']

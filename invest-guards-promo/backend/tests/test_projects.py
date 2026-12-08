@@ -14,7 +14,7 @@ from app.llm import LlmSettings
 from app.main import create_app
 from app.sources.base import EventItem
 from app.sources.runner import push_events
-from conftest import api_client
+from conftest import api_client, sample_candidates
 from fakes import add_source, make_inn, set_card
 
 TODAY = date.today()
@@ -38,9 +38,9 @@ class Focus:
 
 
 @pytest.fixture
-def env(database_url, monkeypatch):
+def env(sample_database_url, monkeypatch):
     focus = Focus()
-    app = create_app(database_url, worker=False, llm_settings=LlmSettings(), focus_transport=httpx.MockTransport(focus),
+    app = create_app(sample_database_url, worker=False, llm_settings=LlmSettings(), focus_transport=httpx.MockTransport(focus),
                      focus_settings=FocusSettings(api_key='test-key'))
     with api_client(app) as api:
         sessions = app.state.sessions
@@ -488,7 +488,7 @@ def test_migration_backfills_organisations(database_url):
     from app.database import ROOT, initialize
     engine = create_engine(database_url)
     inn, twice, other = make_inn('000001013'), make_inn('000001014'), make_inn('000001015')
-    card = {**json.loads((ROOT / 'seed/candidates.json').read_text())[0], 'id': 'INV-1001', 'origin': 'ai', 'inn': inn}
+    card = {**sample_candidates()[0], 'id': 'INV-1001', 'origin': 'ai', 'inn': inn}
     rows = [('e1', inn, 'emp-1', 'ООО «Тестовый завод»'), ('e2', inn, 'emp-1', 'Тестовый завод'), ('e3', twice, 'emp-2', None),
             ('e4', other, 'emp-2', 'ООО «Другой»')]
     with engine.begin() as connection:

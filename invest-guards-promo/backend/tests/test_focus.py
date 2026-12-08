@@ -65,8 +65,8 @@ def test_scoring_on_real_and_risky_company():
     assert [f['level'] for f in risky['flags']] == sorted((f['level'] for f in risky['flags']), key=['red', 'yellow', 'green'].index)
 
 
-def test_risk_check_endpoint_cache_limit_and_export(database_url):
-    app, focus = make_api(database_url, limit=1)
+def test_risk_check_endpoint_cache_limit_and_export(sample_database_url):
+    app, focus = make_api(sample_database_url, limit=1)
     with api_client(app) as api:
         assert api.post('/api/candidates/INV-0254/risk-check', json={}).status_code == 400
         assert api.post('/api/candidates/INV-0254/risk-check', json={'inn': '6661005708'}).status_code == 400
@@ -84,7 +84,7 @@ def test_risk_check_endpoint_cache_limit_and_export(database_url):
         assert f'"{INN}"' in csv and '"Жёлтый"' in csv
 
 
-def test_assistant_checks_company(database_url):
+def test_assistant_checks_company(sample_database_url):
     focus = FakeFocus()
     replies = iter([
         {'content': '', 'tool_calls': [{'id': 'c1', 'type': 'function',
@@ -94,7 +94,7 @@ def test_assistant_checks_company(database_url):
 
     def llm(request):
         return httpx.Response(200, json={'choices': [{'message': next(replies)}], 'usage': {'prompt_tokens': 10, 'completion_tokens': 5}})
-    app = create_app(database_url, worker=False, llm_transport=httpx.MockTransport(llm),
+    app = create_app(sample_database_url, worker=False, llm_transport=httpx.MockTransport(llm),
                      llm_settings=LlmSettings(base_url='https://llm.test/v1', api_key='k'),
                      focus_transport=httpx.MockTransport(focus), focus_settings=FocusSettings(api_key='test-key'))
     with api_client(app) as api:

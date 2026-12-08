@@ -34,7 +34,7 @@ export function registerWebMcp(
     name: "list_investment_candidates",
     title: "Показать инвестиционные проекты",
     description:
-      "Текущие демонстрационные инвестиционные карточки с оценкой и статусом.",
+      "Текущие инвестиционные карточки с оценкой и статусом.",
     inputSchema: {
       type: "object",
       properties: {

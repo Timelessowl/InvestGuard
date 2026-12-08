@@ -10,7 +10,7 @@ from app.main import create_app
 from app.schemas import Candidate
 from app.sources.base import EventItem
 from app.sources.runner import push_events
-from conftest import api_client
+from conftest import api_client, sample_candidates
 from fakes import add_source, make_inn, set_card
 
 INN = '6661005707'
@@ -42,8 +42,8 @@ def events_by_title(api):
     return {e['title']: e for e in api.get('/api/events?limit=200').json()['items']}
 
 
-def test_linking_rules_for_existing_cards(database_url):
-    api, sessions = setup(database_url)
+def test_linking_rules_for_existing_cards(sample_database_url):
+    api, sessions = setup(sample_database_url)
     try:
         set_card(sessions, 'INV-0254', inn=INN)
         other = make_inn('667000001')
@@ -84,7 +84,7 @@ def test_linking_rules_for_existing_cards(database_url):
         assert evidence[0]['eventId'] == linked['id'] and evidence[0]['eventType'] == 'engineering_connection'
         assert evidence[0]['occurredAt'] == SOON.isoformat() and evidence[0]['url'] == 'https://rosseti.test/1'
         assert evidence[0]['source'] == 'Россети Урал · Заявка на техприсоединение' and '2000 кВт' in evidence[0]['excerpt']
-        assert card['factors'] == next(c for c in json.loads((ROOT / 'seed/candidates.json').read_text()) if c['id'] == 'INV-0254')['factors']
+        assert card['factors'] == next(c for c in sample_candidates() if c['id'] == 'INV-0254')['factors']
         timeline = api.get('/api/candidates/INV-0254/events').json()
         assert [e['title'] for e in timeline] == ['Заявка на 2 МВт', 'Отказ: нет свободной мощности', 'Склад в Нижнем Тагиле']
         assert api.get('/api/events?candidate=INV-0254').json()['total'] == 3
@@ -153,9 +153,9 @@ def test_threshold_needs_one_municipality_and_window(database_url):
 
 
 def test_old_cards_survive_migration(database_url):
-    """A database at migration 003 with an AI card and demo cards: after 004 everything validates, inn_key is filled."""
+    """An AI card from schema 003 still validates and gains its generated INN after upgrade."""
     engine = create_engine(database_url)
-    old_card = {**json.loads((ROOT / 'seed/candidates.json').read_text())[0], 'id': 'INV-1000', 'origin': 'ai', 'inn': INN,
+    old_card = {**sample_candidates()[0], 'id': 'INV-1000', 'origin': 'ai', 'inn': INN,
                 'evidence': [{'source': 'E1.ru · Завод', 'date': '24 сен, 09:42', 'excerpt': 'Текст', 'highlights': [], 'url': 'https://e1.ru/1'}]}
     with engine.begin() as connection:
         connection.execute(text('CREATE TABLE schema_versions (version TEXT PRIMARY KEY)'))
@@ -169,14 +169,12 @@ def test_old_cards_survive_migration(database_url):
     with engine.connect() as connection:
         rows = {row.number: row for row in connection.execute(text('SELECT number, payload, inn_key FROM candidates'))}
     engine.dispose()
-    assert len(rows) == 7 and rows[1000].inn_key == INN and rows[254].inn_key is None
+    assert set(rows) == {1000} and rows[1000].inn_key == INN
     assert rows[1000].payload == old_card, 'migration does not rewrite stored cards'
     with api_client(create_app(database_url, worker=False, llm_settings=LlmSettings())) as api:
         cards = {c['id']: c for c in api.get('/api/state').json()['candidates']}
-        assert len(cards) == 7 and cards['INV-1000']['origin'] == 'ai'
+        assert set(cards) == {'INV-1000'} and cards['INV-1000']['origin'] == 'ai'
         assert cards['INV-1000']['evidence'][0] == {**old_card['evidence'][0], 'kind': None, 'eventId': None, 'eventType': None, 'occurredAt': None}
-        demo = json.loads((ROOT / 'seed/candidates.json').read_text())[2]
-        assert cards[demo['id']]['company'] == demo['company'] and cards[demo['id']]['evidence'][0]['excerpt'] == demo['evidence'][0]['excerpt']
         assert api.get('/api/events').json()['total'] == 0
 
 
@@ -184,8 +182,8 @@ def event_evidence(api, card_id):
     return [e for e in api.get(f'/api/candidates/{card_id}').json()['evidence'] if e.get('kind') == 'event']
 
 
-def test_changed_event_leaves_old_card_with_its_evidence(database_url):
-    api, sessions = setup(database_url)
+def test_changed_event_leaves_old_card_with_its_evidence(sample_database_url):
+    api, sessions = setup(sample_database_url)
     other = make_inn('667100005')
     try:
         set_card(sessions, 'INV-0254', inn=INN)
@@ -211,9 +209,9 @@ def test_changed_event_leaves_old_card_with_its_evidence(database_url):
         api.__exit__(None, None, None)
 
 
-def test_threshold_takes_group_event_off_another_card(database_url):
+def test_threshold_takes_group_event_off_another_card(sample_database_url):
     """Reviewer's case: a linked event gets a new INN and joins a fresh card through another event's threshold."""
-    api, sessions = setup(database_url)
+    api, sessions = setup(sample_database_url)
     other = make_inn('667100006')
     try:
         set_card(sessions, 'INV-0254', inn=INN)
@@ -235,8 +233,8 @@ def test_threshold_takes_group_event_off_another_card(database_url):
         api.__exit__(None, None, None)
 
 
-def test_place_outside_reference_is_kept_and_reviewed(database_url):
-    api, sessions = setup(database_url)
+def test_place_outside_reference_is_kept_and_reviewed(sample_database_url):
+    api, sessions = setup(sample_database_url)
     fresh = make_inn('667100007')
     try:
         set_card(sessions, 'INV-0254', inn=INN)

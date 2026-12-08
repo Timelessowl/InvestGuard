@@ -85,9 +85,9 @@ def test_dedup_key_by_external_id_or_stable_hash():
     assert dedup_key(item) != dedup_key(EventItem(event_type='other', title='Событие X', inn=OTHER_INN))
 
 
-def test_events_api_filters_pagination_and_errors(database_url):
+def test_events_api_filters_pagination_and_errors(sample_database_url):
     other = {**PERMIT, 'id': 'p-2', 'inn': OTHER_INN, 'company': 'ООО «Уралпласт»', 'municipality': 'Ревда', 'date': '2026-02-01'}
-    with api_client(make_api(database_url, Api((200, {'items': [PERMIT, LOT, VACANCY, other]})))) as api:
+    with api_client(make_api(sample_database_url, Api((200, {'items': [PERMIT, LOT, VACANCY, other]})))) as api:
         add_source(api.app.state.sessions, 'fake-src')
         with api.app.state.sessions() as db:
             sync_source(db, 'fake-src', api.app.state.http)
@@ -118,7 +118,7 @@ def test_events_api_filters_pagination_and_errors(database_url):
                 'engineering_connection', 'engineering_capacity_increase', 'engineering_refusal', 'infrastructure_barrier',
                 'investment_equipment', 'corporate_expansion', 'other'} <= set(types)
         assert types['land_lot_published']['linkPolicy'] == 'context' and types['vacancy_opened']['linkPolicy'] == 'aggregate'
-    with api_client(make_api(database_url, Api((200, {'items': []}))), auth=None) as anonymous:
+    with api_client(make_api(sample_database_url, Api((200, {'items': []}))), auth=None) as anonymous:
         for path in ('/api/events', '/api/events/1', '/api/event-types', '/api/candidates/INV-0254/events', '/api/sources/fake-src/runs'):
             assert anonymous.get(path).status_code == 401
         assert anonymous.post('/api/sources/oblgazeta/check').status_code == 401
