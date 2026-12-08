@@ -12,6 +12,7 @@ import {
   PlugZap,
   FileUp,
   LandPlot,
+  Building2,
 } from "lucide-react";
 import { useApp } from "../app/AppProvider";
 import { track } from "../services/analytics";
@@ -28,7 +29,9 @@ import { isWorkingSource } from "../domain/selectors";
 import { Panel, Spinner, StatCard, BarChart } from "../components/ui";
 import ImportPanel from "../components/ImportPanel";
 import LandLotsPanel from "../components/LandLotsPanel";
+import ConstructionPanel from "../components/ConstructionPanel";
 import { landSummary } from "../domain/land";
+import { constructionSummary } from "../domain/construction";
 
 const stageBadge: Record<DocumentStage, string> = {
   new: "status-new",
@@ -188,7 +191,13 @@ export default function SourcesPage() {
               <li className="source-item" key={source.id}>
                 <div className="source-heading">
                   <span className="source-icon">
-                    {source.group === "land" ? <LandPlot size={22} aria-hidden="true" /> : <Newspaper size={22} aria-hidden="true" />}
+                    {source.group === "land" ? (
+                      <LandPlot size={22} aria-hidden="true" />
+                    ) : source.group === "construction" ? (
+                      <Building2 size={22} aria-hidden="true" />
+                    ) : (
+                      <Newspaper size={22} aria-hidden="true" />
+                    )}
                   </span>
                   <div>
                     <h3>
@@ -225,6 +234,8 @@ export default function SourcesPage() {
                     </>
                   ) : source.land ? (
                     landSummary(source.land).map((line) => <span key={line}>{line}</span>)
+                  ) : source.construction ? (
+                    constructionSummary(source.construction).map((line) => <span key={line}>{line}</span>)
                   ) : source.produces === "events" ? (
                     <>
                       <span>{source.events} событий</span>
@@ -308,6 +319,7 @@ export default function SourcesPage() {
       </div>
       <ImportPanel requestedSource={importTarget} />
       {sources.some((source) => source.kind === "torgi") && <LandLotsPanel />}
+      {sources.some((source) => source.construction) && <ConstructionPanel />}
       <section className="panel documents-panel" aria-labelledby="documents-title">
         <div className="panel-heading">
           <div>

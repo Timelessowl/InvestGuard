@@ -107,6 +107,7 @@ export function rowFacts(row: ImportRow, typeTitles: Record<string, string>) {
   if (row.status === "error" && !Object.keys(data).length) {
     return { type: "Данные строки не сохраняются", company: "—", ids: "", place: "", date: "", value: "", status: "" };
   }
+  if (data.number !== undefined || data.developer !== undefined) return registerFacts(data);
   const date = data.event_date || data.application_date || "";
   const value = data.requested_value ? `${data.requested_value} ${data.value_unit ?? ""}`.trim() : "";
   const type = data.event_type ? (typeTitles[data.event_type] ?? data.event_type) : "Тип не указан";
@@ -118,5 +119,24 @@ export function rowFacts(row: ImportRow, typeTitles: Record<string, string>) {
     date,
     value,
     status: data.status ?? "",
+  };
+}
+
+const REGISTER_PEOPLE: Record<string, string> = {
+  "[индивидуальный предприниматель]": "ИП: имя и реквизиты не сохраняются",
+  "[физическое лицо]": "Физлицо: данные не сохраняются",
+};
+
+/** A row of the expertise register export (ЕГРЗ): result, developer, conclusion number, object and date. */
+function registerFacts(data: Record<string, string>) {
+  const developer = data.developer ?? data.preparer ?? "";
+  return {
+    type: data.result || "Результат не указан",
+    company: REGISTER_PEOPLE[developer] ?? (developer || "Застройщик не указан"),
+    ids: data.number ? `№ ${data.number}` : "",
+    place: (data.object ?? "").split(/,?\s*Почтовый адрес:/i)[0].trim(),
+    date: data.issued_on ?? "",
+    value: "",
+    status: data.expertise_form ?? "",
   };
 }

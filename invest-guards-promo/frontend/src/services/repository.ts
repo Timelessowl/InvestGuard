@@ -1,10 +1,12 @@
 import { z } from "zod";
 import {
-  candidateSchema, chatReplySchema, collectResultSchema, documentSchema, eventDetailSchema, eventPageSchema, eventSchema,
+  candidateSchema, chatReplySchema, collectResultSchema, constructionProjectDetailSchema, constructionProjectPageSchema, documentSchema,
+  eventDetailSchema, eventPageSchema, eventSchema,
   eventTypeSchema, importBatchDetailSchema, importBatchSchema, importTemplatesSchema, landLotDetailSchema, landLotPageSchema,
   landReferenceSchema, newSignalSchema, processResultSchema,
   sourceCheckSchema, sourceRunSchema, stateSchema, watchlistImportReportSchema, watchlistOverviewSchema,
-  type Candidate, type ChatMessage, type ChatReply, type CollectResult, type CollectedDocument, type DocumentStage,
+  type Candidate, type ChatMessage, type ChatReply, type CollectResult, type CollectedDocument, type ConstructionFilters,
+  type ConstructionProjectDetail, type ConstructionProjectPage, type DocumentStage,
   type EventFilters, type EventPage, type EventType, type ImportBatch, type ImportBatchDetail, type ImportTemplates,
   type LandLotDetail, type LandLotFilters, type LandLotPage, type LandReference, type NewSignal,
   type ProcessResult, type SourceCheck, type SourceEvent, type SourceEventDetail, type SourceRun, type WatchlistImportReport,
@@ -47,6 +49,9 @@ export interface InvestmentRepository {
   landLots(filters?: LandLotFilters): Promise<LandLotPage>;
   landLot(id: number): Promise<LandLotDetail>;
   landReference(): Promise<LandReference>;
+  /** Objects of the expertise register (ЕГРЗ) with their latest conclusion; housing only on request (scored: false). */
+  constructionProjects(filters?: ConstructionFilters): Promise<ConstructionProjectPage>;
+  constructionProject(id: number): Promise<ConstructionProjectDetail>;
   subscribe(listener: () => void): () => void;
 }
 
@@ -164,6 +169,12 @@ export class HttpInvestmentRepository implements InvestmentRepository {
   landReference() {
     return this.request("/land-lots/reference", landReferenceSchema);
   }
+  constructionProjects(filters: ConstructionFilters = {}) {
+    return this.request(`/construction-projects${constructionQuery(filters)}`, constructionProjectPageSchema);
+  }
+  constructionProject(id: number) {
+    return this.request(`/construction-projects/${encodeURIComponent(String(id))}`, constructionProjectDetailSchema);
+  }
   subscribe(listener: () => void) {
     // Shared state refreshes without requiring a WebSocket or extra container.
     const refresh = () => { if (document.visibilityState === "visible") listener(); };
@@ -199,6 +210,19 @@ export function landLotQuery(filters: LandLotFilters) {
     class: filters.landClass, status: filters.status, property: filters.property, deal: filters.deal,
     municipality: filters.municipality, q: filters.q?.trim(), scored: filters.scored, winner: filters.winner,
     limit: filters.limit, offset: filters.offset,
+  };
+  for (const [key, value] of Object.entries(values)) {
+    if (value !== undefined && value !== "") params.set(key, String(value));
+  }
+  const query = params.toString();
+  return query ? `?${query}` : "";
+}
+
+export function constructionQuery(filters: ConstructionFilters) {
+  const params = new URLSearchParams();
+  const values: Record<string, string | number | boolean | undefined> = {
+    class: filters.objectClass, result: filters.result, municipality: filters.municipality, q: filters.q?.trim(),
+    scored: filters.scored, inn: filters.inn, repeat: filters.repeat, limit: filters.limit, offset: filters.offset,
   };
   for (const [key, value] of Object.entries(values)) {
     if (value !== undefined && value !== "") params.set(key, String(value));

@@ -88,6 +88,7 @@ export default function ImportPanel({ requestedSource }: { requestedSource: { id
     [catalog],
   );
   const selectedSource = fileSources.find((source) => source.id === sourceId);
+  const registerExport = available.find((item) => item.code === template)?.format === "egrz";
 
   async function upload(file: File) {
     if (catalog && file.size > catalog.maxBytes) {
@@ -220,11 +221,19 @@ export default function ImportPanel({ requestedSource }: { requestedSource: { id
                 </button>
               </div>
             </div>
-            <p className="helper import-hint">
-              CSV по шаблону: UTF-8 или Windows-1251, разделитель «;», «,» или табуляция, до {formatSize(catalog.maxBytes)} и{" "}
-              {rowCount(catalog.maxRows)}. Персональные данные (ФИО, телефоны, e-mail) не загружайте: такие колонки отклоняются.
-              {selectedSource?.access && ` ${selectedSource.access}`}
-            </p>
+            {registerExport ? (
+              <p className="helper import-hint">
+                Файл выгрузки ЕГРЗ без изменений, до {formatSize(catalog.maxBytes)} и {rowCount(catalog.maxRows)}. Ненужные колонки не
+                читаются, у ИП и физлиц сохраняется только вид лица.
+                {selectedSource?.access && ` ${selectedSource.access}`}
+              </p>
+            ) : (
+              <p className="helper import-hint">
+                CSV по шаблону: UTF-8 или Windows-1251, разделитель «;», «,» или табуляция, до {formatSize(catalog.maxBytes)} и{" "}
+                {rowCount(catalog.maxRows)}. Персональные данные (ФИО, телефоны, e-mail) не загружайте: такие колонки отклоняются.
+                {selectedSource?.access && ` ${selectedSource.access}`}
+              </p>
+            )}
             {batch && (
               <ImportPreview
                 batch={batch}
@@ -474,6 +483,12 @@ export function TemplateList({ templates }: { templates: ImportTemplate[] }) {
                 ))}
               </ul>
               {template.requireExternalId && <p className="helper">Номер записи (external_id) обязателен: по нему повторная загрузка обновляет событие.</p>}
+              {template.format === "egrz" && (
+                <p className="helper">
+                  Файл загружается как есть, тип события определяется по результату, застройщику и назначению объекта. Повторная загрузка
+                  обновляет заключение по его номеру.
+                </p>
+              )}
             </details>
           </li>
         ))}
