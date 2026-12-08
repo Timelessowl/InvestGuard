@@ -1,15 +1,15 @@
 """Source runner: retries, errors, backoff, locks, schedule and manual runs. External APIs go through MockTransport."""
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 
 import httpx
 import pytest
 from sqlalchemy import text
 
 from app.database import SourceRunRecord, SyncStateRecord
+from app.imports import check_row, load_config
 from app.llm import LlmSettings
 from app.main import create_app
 from app.sources import base
-from app.sources.imports import event_from_row
 from app.sources.runner import LOCK_NS, due_sources, mark_stale_runs, push_events, sync_source
 from app.worker import tick
 from conftest import api_client
@@ -228,18 +228,21 @@ def test_stale_runs_are_closed(database_url):
 
 
 def test_import_rows_are_validated_and_stored(database_url):
-    types = {'construction_permit', 'engineering_connection'}
-    good = event_from_row({'event_type': 'engineering_connection', 'title': 'Заявка на 2 МВт', 'inn': '6661005707',
-                           'ogrn': '1026600000350', 'municipality': 'Ревда', 'event_date': '01.10.2026', 'value': '2 000,5',
-                           'value_unit': 'кВт', 'cadastral_number': '66:21:0101001:15', 'url': 'https://rosseti.test/1'}, types)
-    assert good.municipality == 'Ревда' and str(good.value) == '2000.5' and good.event_date.isoformat() == '2026-10-01'
-    assert good.raw['value'] == '2 000,5' and good.location_precision == 'municipality'
-    with pytest.raises(base.SourceDataError) as error:
-        event_from_row({'event_type': 'bogus', 'title': '', 'inn': '6661005708', 'municipality': 'Нью-Йорк', 'event_date': '2026/10/01',
-                        'value': 'много', 'cadastral_number': '66-21', 'url': 'javascript:alert(1)', 'phone': '+7'}, types)
-    for part in ('незнакомые колонки: phone', 'неизвестный тип', 'нет названия', 'ИНН', 'муниципалитет', 'дата', 'число',
-                 'кадастровый', 'ссылка'):
-        assert part in str(error.value)
+    config = load_config()
+    template, titles, today = config.find('rosseti'), {'engineering_connection': 'Заявка на техприсоединение'}, date(2026, 12, 1)
+    good, errors, _ = check_row({'external_id': 'Z-1', 'event_type': 'engineering_connection', 'inn': '0000001011', 'ogrn': '1020000000019',
+                                 'municipality': 'Ревда', 'application_date': '01.10.2026', 'requested_value': '2 000,5', 'value_unit': 'квт',
+                                 'cadastral_number': '66:21:0101001:15', 'source_url': 'https://rosseti.test/1'}, template, config, titles, today)
+    assert errors == [] and good.municipality == 'Ревда' and str(good.value) == '2000.5' and good.value_unit == 'кВт'
+    assert good.event_date.isoformat() == '2026-10-01' and good.external_id == 'engineering_connection:Z-1'
+    assert good.raw['requested_value'] == '2 000,5' and good.location_precision == 'municipality'
+    item, errors, warnings = check_row({'event_type': 'bogus', 'inn': '0000001012', 'municipality': 'Нью-Йорк', 'event_date': '2026/10/01',
+                                        'requested_value': 'много', 'cadastral_number': '66-21', 'source_url': 'javascript:alert(1)'},
+                                       template, config, titles, today)
+    assert item is None
+    for part in ('номера записи', 'тип события', 'контрольная сумма ИНН', 'дата', 'числом', 'кадастровый', 'ссылка'):
+        assert any(part in message for message in errors), part
+    assert any('Нью-Йорк' in message for message in warnings)
     with api_client(make_api(database_url, Api(OK))) as api:
         sessions = api.app.state.sessions
         add_source(sessions, 'rosseti', kind='import')

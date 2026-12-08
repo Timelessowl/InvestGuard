@@ -19,7 +19,7 @@ from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
 from . import service, umami
-from . import events, service, watchlist
+from . import events, imports, service, watchlist
 from .agent import Agent
 from .auth import AuthSettings
 from .collectors import collect_source
@@ -30,9 +30,9 @@ from .llm import BudgetExceeded, LlmClient, LlmError
 from .net import http_client
 from .pipeline import process_pending, stage_counts
 from .schemas import (Candidate, CandidatePatch, CandidateView, ChatReply, ChatRequest, CollectResult, DataSource, DocumentOut,
-                      EventDetail, EventOut, EventPage, EventType, ExportResult, FocusUsage, LlmUsage, NewSignal, PilotAnalytics,
-                      ProcessingStatus, RiskCheckRequest, SourceCheck, SourceRun, State, WatchlistCleared, WatchlistImportReport,
-                      WatchlistOverview)
+                      EventDetail, EventOut, EventPage, EventType, ExportResult, FocusUsage, ImportBatch, ImportBatchDetail, ImportConfirm,
+                      ImportTemplates, LlmUsage, NewSignal, PilotAnalytics, ProcessingStatus, RiskCheckRequest, SourceCheck, SourceRun,
+                      State, WatchlistCleared, WatchlistImportReport, WatchlistOverview)
 from .worker import start_background
 
 log = logging.getLogger(__name__)
@@ -55,6 +55,24 @@ def csv_text(candidates):
                verdicts[c.risk.verdict] if c.risk else 'Не проверен']
         writer.writerow(["'" + str(v) if re.match(r'^[\s\x00-\x1f]*[=+@-]', str(v)) else v for v in row])
     return output.getvalue()
+
+
+async def read_csv_body(request, limit, too_large):
+    """CSV bytes of the request body; the size is checked while reading, before the whole body is in memory."""
+    kind = request.headers.get('content-type', '').split(';')[0].strip().lower()
+    if kind not in CSV_TYPES:
+        raise HTTPException(415, 'Отправьте файл как есть в теле запроса с заголовком Content-Type: text/csv, без multipart и JSON.')
+    declared = request.headers.get('content-length', '')
+    if declared.isdigit() and int(declared) > limit:
+        raise HTTPException(413, too_large)
+    body = bytearray()
+    async for chunk in request.stream():
+        body += chunk
+        if len(body) > limit:
+            raise HTTPException(413, too_large)
+    if not bytes(body).strip():
+        raise HTTPException(400, 'Файл пустой.')
+    return bytes(body)
 
 
 class ProcessRequest(BaseModel):
@@ -133,6 +151,10 @@ def create_app(database_url=None, llm_transport=None, fetch_transport=None, llm_
     @app.exception_handler(watchlist.WatchlistError)
     async def watchlist_error(request, error):
         # The message names a line and a reason, never cell values.
+        return JSONResponse(status_code=400, content={'detail': str(error)})
+
+    @app.exception_handler(imports.ImportFileError)
+    async def import_file_error(request, error):
         return JSONResponse(status_code=400, content={'detail': str(error)})
 
     @app.exception_handler(LlmError)
@@ -252,28 +274,65 @@ def create_app(database_url=None, llm_transport=None, fetch_transport=None, llm_
                           'В ответе отклонённые строки: только номер строки и причина.',
               openapi_extra={'requestBody': {'required': True, 'content': {'text/csv': {'schema': {'type': 'string'}}}}})
     async def watchlist_import(request: Request):
-        kind = request.headers.get('content-type', '').split(';')[0].strip().lower()
-        if kind not in CSV_TYPES:
-            raise HTTPException(415, 'Отправьте файл как есть в теле запроса с заголовком Content-Type: text/csv, без multipart и JSON.')
-        declared = request.headers.get('content-length', '')
-        if declared.isdigit() and int(declared) > watchlist.MAX_BYTES:
-            raise HTTPException(413, TOO_LARGE)
-        body = bytearray()
-        async for chunk in request.stream():
-            body += chunk
-            if len(body) > watchlist.MAX_BYTES:
-                raise HTTPException(413, TOO_LARGE)
-        if not bytes(body).strip():
-            raise HTTPException(400, 'Файл пустой.')
+        body = await read_csv_body(request, watchlist.MAX_BYTES, TOO_LARGE)
 
         def store():
             with request.app.state.sessions() as db:
-                return watchlist.import_csv(db, bytes(body), 'upload')
+                return watchlist.import_csv(db, body, 'upload')
         return await run_in_threadpool(store)
 
     @app.delete('/api/watchlist', response_model=WatchlistCleared, description='Очищает перечень важных организаций.')
     def watchlist_clear(db: Session = Depends(session)):
         return watchlist.clear(db)
+
+    @app.get('/api/imports/templates', response_model=ImportTemplates,
+             description='Шаблоны импорта: колонки, типы событий и обязательные поля по типу, единицы, источники, лимиты файла.')
+    def import_templates(db: Session = Depends(session)):
+        return imports.templates_info(db)
+
+    @app.get('/api/imports/templates/{code}.csv', response_class=Response, description='CSV-шаблон с синтетическим примером.')
+    def import_template_csv(code: str = Path(pattern=r'^[a-z][a-z0-9_]{1,31}$')):
+        return Response(imports.template_csv(code), media_type='text/csv; charset=utf-8',
+                        headers={'Content-Disposition': f'attachment; filename="investsignal-import-{code}.csv"', 'Cache-Control': 'no-store'})
+
+    @app.post('/api/imports', response_model=ImportBatchDetail, status_code=201,
+              description='Проверяет CSV и сохраняет его во временную партию: в события ничего не пишется до подтверждения. '
+                          'Тело — CSV как есть (text/csv, UTF-8 или Windows-1251). Тот же файл для того же источника и шаблона '
+                          'возвращает прежнюю партию (200, reused: true).',
+              openapi_extra={'requestBody': {'required': True, 'content': {'text/csv': {'schema': {'type': 'string'}}}}})
+    async def import_upload(request: Request, response: Response, source_id: str = Query(alias='sourceId', max_length=100),
+                            template: str | None = Query(None, max_length=64), filename: str | None = Query(None, max_length=255)):
+        limit = imports.max_bytes()
+        body = await read_csv_body(request, limit, f'Файл больше {imports.size_label(limit)}: разделите выгрузку на части.')
+
+        def store():
+            with request.app.state.sessions() as db:
+                return imports.upload(db, source_id, template, filename, body)
+        result = await run_in_threadpool(store)
+        if result['reused']:
+            response.status_code = 200
+        return result
+
+    @app.get('/api/imports', response_model=list[ImportBatch], description='Последние импорты со счётчиками и результатом.')
+    def import_list(source: str | None = Query(None, max_length=100), limit: int = Query(20, ge=1, le=100), db: Session = Depends(session)):
+        return imports.list_batches(db, limit, source)
+
+    @app.get('/api/imports/{batch_id}', response_model=ImportBatchDetail, description='Партия импорта со строками: предпросмотр и ошибки.')
+    def import_detail(batch_id: UUID, rows: Literal['all', 'errors', 'valid', 'duplicates', 'warnings', 'none'] = 'all',
+                      limit: int = Query(100, ge=1, le=500), offset: int = Query(0, ge=0, le=1_000_000), db: Session = Depends(session)):
+        return imports.batch_detail(db, batch_id, rows, limit, offset)
+
+    @app.post('/api/imports/{batch_id}/confirm', response_model=ImportBatchDetail,
+              description='Записывает проверенные строки в события одной транзакцией. Повторное подтверждение ничего не меняет.')
+    def import_confirm(batch_id: UUID, input: ImportConfirm, db: Session = Depends(session)):
+        if not input.dataAllowed:
+            raise HTTPException(422, 'Подтвердите, что организация разрешила передавать и использовать эти данные (dataAllowed: true).')
+        return imports.confirm(db, batch_id)
+
+    @app.post('/api/imports/{batch_id}/cancel', response_model=ImportBatchDetail,
+              description='Отменяет партию, которая ждёт подтверждения; её строки удаляются.')
+    def import_cancel(batch_id: UUID, db: Session = Depends(session)):
+        return imports.cancel(db, batch_id)
 
     @app.get('/api/documents', response_model=list[DocumentOut])
     def documents(stage: Literal['new', 'skipped', 'rejected', 'signal', 'merged', 'error'] | None = None,

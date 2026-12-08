@@ -238,6 +238,47 @@ class WatchlistImportRecord(Base):
     sha256: Mapped[str | None] = mapped_column(Text)
 
 
+class ImportBatchRecord(Base):
+    """Uploaded CSV of a regional organisation; see app/imports.py."""
+    __tablename__ = 'import_batches'
+    id: Mapped[str] = mapped_column(UUID(as_uuid=False), primary_key=True)
+    source_id: Mapped[str] = mapped_column(Text)
+    template: Mapped[str] = mapped_column(Text)
+    filename: Mapped[str | None] = mapped_column(Text)
+    sha256: Mapped[str] = mapped_column(Text)
+    size_bytes: Mapped[int] = mapped_column(Integer, server_default=text('0'))
+    encoding: Mapped[str | None] = mapped_column(Text)
+    delimiter: Mapped[str | None] = mapped_column(Text)
+    missing_columns: Mapped[list] = mapped_column(ARRAY(Text), server_default=text("'{}'"))
+    uploaded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=text('now()'))
+    status: Mapped[str] = mapped_column(Text, server_default=text("'validated'"))
+    error: Mapped[str | None] = mapped_column(Text)
+    total_rows: Mapped[int] = mapped_column(Integer, server_default=text('0'))
+    valid_rows: Mapped[int] = mapped_column(Integer, server_default=text('0'))
+    error_rows: Mapped[int] = mapped_column(Integer, server_default=text('0'))
+    duplicate_rows: Mapped[int] = mapped_column(Integer, server_default=text('0'))
+    update_rows: Mapped[int] = mapped_column(Integer, server_default=text('0'))
+    warning_rows: Mapped[int] = mapped_column(Integer, server_default=text('0'))
+    inserted: Mapped[int] = mapped_column(Integer, server_default=text('0'))
+    updated: Mapped[int] = mapped_column(Integer, server_default=text('0'))
+    unchanged: Mapped[int] = mapped_column(Integer, server_default=text('0'))
+    run_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey('source_runs.id'))
+    confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    cancelled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class ImportRowRecord(Base):
+    __tablename__ = 'import_rows'
+    batch_id: Mapped[str] = mapped_column(UUID(as_uuid=False), ForeignKey('import_batches.id'), primary_key=True)
+    row_number: Mapped[int] = mapped_column(Integer, primary_key=True)
+    data: Mapped[dict] = mapped_column(JSONB)
+    errors: Mapped[list] = mapped_column(JSONB, server_default=text("'[]'::jsonb"))
+    warnings: Mapped[list] = mapped_column(JSONB, server_default=text("'[]'::jsonb"))
+    status: Mapped[str] = mapped_column(Text)
+    action: Mapped[str | None] = mapped_column(Text)
+    dedup_key: Mapped[str | None] = mapped_column(Text)
+
+
 class MetadataRecord(Base):
     __tablename__ = 'app_metadata'
     key: Mapped[str] = mapped_column(Text, primary_key=True)
@@ -275,6 +316,7 @@ def initialize(engine):
         sync_sources(connection)
         sync_event_types(connection)
         validate_hiring_config()
+        validate_import_templates()
         seeded = connection.execute(text("SELECT 1 FROM app_metadata WHERE key='demo_seed_v1'")).scalar()
         if seeded:
             return
@@ -317,6 +359,12 @@ def validate_hiring_config():
     from .vacancies.signals import load_rules
     load_book()
     load_rules()
+
+
+def validate_import_templates():
+    # Templates name event types and sources name templates: a mismatch stops startup.
+    from .imports import load_config
+    load_config()
 
 
 def insert_candidate(db, candidate):

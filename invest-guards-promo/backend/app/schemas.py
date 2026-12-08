@@ -456,6 +456,101 @@ class WatchlistCleared(BaseModel):
     removed: int
 
 
+class ImportColumnInfo(BaseModel):
+    name: str
+    title: str
+    help: str
+
+
+class ImportEventTypeInfo(BaseModel):
+    code: str
+    title: str
+    polarity: str
+    # Every group needs at least one filled column.
+    requires: list[list[str]]
+    recommends: list[str]
+    description: str | None = None
+
+
+class ImportSourceRef(BaseModel):
+    id: str
+    name: str
+
+
+class ImportTemplateInfo(BaseModel):
+    code: str
+    title: str
+    organisations: str
+    resource: str | None
+    resourceTitle: str | None
+    units: list[str]
+    requireExternalId: bool
+    columns: list[ImportColumnInfo]
+    eventTypes: list[ImportEventTypeInfo]
+    sources: list[ImportSourceRef]
+    downloadUrl: str
+
+
+class ImportTemplates(BaseModel):
+    templates: list[ImportTemplateInfo]
+    maxBytes: int
+    maxRows: int
+
+
+ImportStatus = Literal['validated', 'confirmed', 'cancelled', 'failed']
+
+
+class ImportBatch(BaseModel):
+    id: str
+    sourceId: str
+    sourceName: str
+    template: str
+    templateTitle: str
+    filename: str | None
+    sizeBytes: int
+    sha256: str
+    encoding: str | None
+    delimiter: str | None
+    missingColumns: list[str]
+    uploadedAt: str
+    status: ImportStatus
+    error: str | None
+    totalRows: int
+    validRows: int
+    errorRows: int
+    duplicateRows: int
+    updateRows: int
+    warningRows: int
+    inserted: int
+    updated: int
+    unchanged: int
+    confirmedAt: str | None
+    cancelledAt: str | None
+
+
+class ImportRow(BaseModel):
+    row: int
+    status: Literal['valid', 'error', 'duplicate']
+    action: Literal['insert', 'update'] | None
+    errors: list[str]
+    warnings: list[str]
+    data: dict[str, str]
+
+
+class ImportBatchDetail(ImportBatch):
+    # The same file was uploaded before: the earlier batch is shown instead of a new one.
+    reused: bool = False
+    rows: list[ImportRow]
+    rowsTotal: int
+    rowsFilter: str
+
+
+class ImportConfirm(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    # The analyst states that the organisation allowed the data to be passed on and used.
+    dataAllowed: bool = False
+
+
 class State(BaseModel):
     candidates: list[CandidateView]
     sources: list[DataSource]
