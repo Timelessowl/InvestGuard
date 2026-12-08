@@ -20,8 +20,9 @@ import {
   queueMetrics,
   type SortOrder,
 } from "../domain/selectors";
-import { StatCard, StatusBadge } from "../components/ui";
+import { StatCard, StatusBadge, WatchlistChip } from "../components/ui";
 import { CandidateDialog } from "../components/CandidateDialog";
+import { track } from "../services/analytics";
 
 function Score({ value }: { value: number }) {
   return (
@@ -61,12 +62,15 @@ export default function QueuePage() {
         ? "company"
         : "score-desc";
   const urgent = params.get("urgent") === "1";
+  const watchlistOnly = params.get("watchlist") === "1";
+  const watchlisted = candidates.filter((candidate) => candidate.watchlist).length;
   const filtered = filterCandidates(candidates, {
     query: deferredQuery,
     status,
     sector,
     sort,
     urgent,
+    watchlist: watchlistOnly,
   });
   const metrics = queueMetrics(candidates);
   const selected = candidates.find(
@@ -76,7 +80,7 @@ export default function QueuePage() {
     ...new Set(candidates.map((candidate) => candidate.sector)),
   ].sort((a, b) => a.localeCompare(b, "ru"));
   const activeFilters = Boolean(
-    query || status !== "all" || sector !== "all" || urgent,
+    query || status !== "all" || sector !== "all" || urgent || watchlistOnly,
   );
   const setFilter = (key: string, value: string) => {
     const next = new URLSearchParams(params);
@@ -223,6 +227,18 @@ export default function QueuePage() {
             {activeFilters ? ` из ${candidates.length}` : ""}
           </span>
           <div className="inline-actions">
+            <label className="toggle-chip">
+              <input
+                type="checkbox"
+                checked={watchlistOnly}
+                onChange={(event) => {
+                  track("queue_watchlist_filter", { on: event.target.checked });
+                  setFilter("watchlist", event.target.checked ? "1" : "");
+                }}
+              />
+              Только важные организации
+              <span className="count-pill">{watchlisted}</span>
+            </label>
             {urgent && (
               <button
                 className="filter-chip"
@@ -308,6 +324,7 @@ export default function QueuePage() {
                             <span className="table-secondary">
                               {candidate.city} · {candidate.sector}
                             </span>
+                            <WatchlistChip mark={candidate.watchlist} />
                             <span className="case-id">
                               {candidate.id} <OriginChip candidate={candidate} /> <RiskDot candidate={candidate} />
                             </span>
@@ -362,6 +379,7 @@ export default function QueuePage() {
                         <span className="table-secondary">
                           {candidate.city}
                         </span>
+                        <WatchlistChip mark={candidate.watchlist} />
                       </span>
                       <ArrowUpRight size={20} aria-hidden="true" />
                     </span>

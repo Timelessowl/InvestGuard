@@ -16,9 +16,10 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select, text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
+from starlette.concurrency import run_in_threadpool
 
 from . import service, umami
-from . import events, service
+from . import events, service, watchlist
 from .agent import Agent
 from .auth import AuthSettings
 from .collectors import collect_source
@@ -28,12 +29,18 @@ from .database import CandidateRecord, ExportRecord, MetadataRecord, initialize,
 from .llm import BudgetExceeded, LlmClient, LlmError
 from .net import http_client
 from .pipeline import process_pending, stage_counts
-from .schemas import (Candidate, CandidatePatch, ChatReply, ChatRequest, CollectResult, DataSource, DocumentOut, EventDetail, EventOut,
-                      EventPage, EventType, ExportResult, FocusUsage, LlmUsage, NewSignal, PilotAnalytics, ProcessingStatus,
-                      RiskCheckRequest, SourceCheck, SourceRun, State)
+from .schemas import (Candidate, CandidatePatch, CandidateView, ChatReply, ChatRequest, CollectResult, DataSource, DocumentOut,
+                      EventDetail, EventOut, EventPage, EventType, ExportResult, FocusUsage, LlmUsage, NewSignal, PilotAnalytics,
+                      ProcessingStatus, RiskCheckRequest, SourceCheck, SourceRun, State, WatchlistCleared, WatchlistImportReport,
+                      WatchlistOverview)
 from .worker import start_background
 
 log = logging.getLogger(__name__)
+# Raw CSV only: a browser sends the file text, curl may send bytes; multipart and JSON are refused. text/plain and
+# a missing type are refused too: a page on another site can send them in a form without a CORS preflight (CSRF).
+CSV_TYPES = {'text/csv', 'text/tab-separated-values', 'application/csv', 'application/vnd.ms-excel', 'application/octet-stream'}
+UNSAFE_METHODS = {'POST', 'PUT', 'PATCH', 'DELETE'}
+TOO_LARGE = 'Файл больше 2 МБ. Перечень на несколько сотен организаций занимает десятки килобайт: проверьте, тот ли это файл.'
 
 
 def csv_text(candidates):
@@ -68,6 +75,7 @@ def create_app(database_url=None, llm_transport=None, fetch_transport=None, llm_
             app.state.llm = LlmClient(engine, llm_settings, llm_transport)
             app.state.http = http_client(fetch_transport)
             app.state.focus = FocusClient(engine, focus_settings, focus_transport)
+            watchlist.sync_file(app.state.sessions)
             if (worker if worker is not None else os.environ.get('PIPELINE_WORKER') == '1'):
                 stop = start_background(app.state.sessions, app.state.llm, app.state.http, app.state.focus)
             yield
@@ -81,6 +89,10 @@ def create_app(database_url=None, llm_transport=None, fetch_transport=None, llm_
 
     @app.middleware('http')
     async def authenticate(request: Request, call_next):
+        # The browser adds cached Basic credentials to a form sent from another site: such changes are refused.
+        # Clients without the header (curl, older browsers) and the UI on its own origin pass.
+        if request.method in UNSAFE_METHODS and request.headers.get('sec-fetch-site', 'same-origin') not in ('same-origin', 'none'):
+            return JSONResponse(status_code=403, content={'detail': 'Запрос с другого сайта отклонён.'}, headers={'Cache-Control': 'no-store'})
         if request.url.path != '/api/health':
             try:
                 await request.app.state.auth.verify(request)
@@ -118,6 +130,11 @@ def create_app(database_url=None, llm_transport=None, fetch_transport=None, llm_
         status = 400 if isinstance(error, FocusInputError) else 429 if isinstance(error, FocusLimitExceeded) else 502
         return JSONResponse(status_code=status, content={'detail': str(error)})
 
+    @app.exception_handler(watchlist.WatchlistError)
+    async def watchlist_error(request, error):
+        # The message names a line and a reason, never cell values.
+        return JSONResponse(status_code=400, content={'detail': str(error)})
+
     @app.exception_handler(LlmError)
     async def llm_error(request, error):
         return JSONResponse(status_code=429 if isinstance(error, BudgetExceeded) else 502, content={'detail': str(error)})
@@ -136,16 +153,16 @@ def create_app(database_url=None, llm_transport=None, fetch_transport=None, llm_
 
     @app.get('/api/state', response_model=State)
     def state(request: Request, db: Session = Depends(session)):
-        return State(candidates=service.list_candidates(db), sources=service.list_sources(db),
+        return State(candidates=watchlist.annotate(db, service.list_candidates(db)), sources=service.list_sources(db),
                      pilotAnalytics=db.get(MetadataRecord, 'pilot_analytics').payload, pipeline=pipeline_stats(request, db))
 
-    @app.get('/api/candidates', response_model=list[Candidate])
+    @app.get('/api/candidates', response_model=list[CandidateView])
     def candidates(db: Session = Depends(session)):
-        return service.list_candidates(db)
+        return watchlist.annotate(db, service.list_candidates(db))
 
-    @app.get('/api/candidates/{candidate_id}', response_model=Candidate)
+    @app.get('/api/candidates/{candidate_id}', response_model=CandidateView)
     def candidate(candidate_id: str, db: Session = Depends(session)):
-        return service.get_candidate(db, candidate_id)
+        return watchlist.annotate(db, [service.get_candidate(db, candidate_id)])[0]
 
     @app.post('/api/candidates', response_model=Candidate, status_code=201)
     def create(input: NewSignal, db: Session = Depends(session)):
@@ -209,10 +226,13 @@ def create_app(database_url=None, llm_transport=None, fetch_transport=None, llm_
                    company: str | None = Query(None, max_length=200), municipality: str | None = Query(None, max_length=120),
                    source: str | None = Query(None, max_length=100), processing: ProcessingStatus | None = None,
                    candidate: str | None = Query(None, max_length=30), date_from: date | None = None, date_to: date | None = None,
+                   on_watchlist: bool | None = Query(None, alias='watchlist',
+                                                     description='true — только события организаций из перечня важных, false — остальные'),
                    limit: int = Query(50, ge=1, le=200), offset: int = Query(0, ge=0, le=1_000_000), db: Session = Depends(session)):
         if type and (len(type) > 30 or any(len(t) > 64 for t in type)):
             raise HTTPException(422, 'Проверьте поля запроса: type — не больше 30 кодов до 64 символов.')
-        return events.list_events(db, type, inn, company, municipality, source, processing, candidate, date_from, date_to, limit, offset)
+        return events.list_events(db, type, inn, company, municipality, source, processing, candidate, date_from, date_to, limit, offset,
+                                  on_watchlist)
 
     @app.get('/api/events/{event_id}', response_model=EventDetail)
     def event_detail(event_id: int = Path(ge=1, le=2 ** 63 - 1), db: Session = Depends(session)):
@@ -221,6 +241,39 @@ def create_app(database_url=None, llm_transport=None, fetch_transport=None, llm_
     @app.get('/api/candidates/{candidate_id}/events', response_model=list[EventOut])
     def candidate_events(candidate_id: str, db: Session = Depends(session)):
         return events.candidate_events(db, candidate_id)
+
+    @app.get('/api/watchlist', response_model=WatchlistOverview,
+             description='Важные организации из перечня министерства: вакансии, кадровые сигналы, события и карточки по каждой.')
+    def watchlist_overview(db: Session = Depends(session)):
+        return watchlist.overview(db)
+
+    @app.post('/api/watchlist/import', response_model=WatchlistImportReport,
+              description='Заменяет перечень целиком. Тело — CSV как есть (text/csv, UTF-8 или Windows-1251), до 2 МБ. '
+                          'В ответе отклонённые строки: только номер строки и причина.',
+              openapi_extra={'requestBody': {'required': True, 'content': {'text/csv': {'schema': {'type': 'string'}}}}})
+    async def watchlist_import(request: Request):
+        kind = request.headers.get('content-type', '').split(';')[0].strip().lower()
+        if kind not in CSV_TYPES:
+            raise HTTPException(415, 'Отправьте файл как есть в теле запроса с заголовком Content-Type: text/csv, без multipart и JSON.')
+        declared = request.headers.get('content-length', '')
+        if declared.isdigit() and int(declared) > watchlist.MAX_BYTES:
+            raise HTTPException(413, TOO_LARGE)
+        body = bytearray()
+        async for chunk in request.stream():
+            body += chunk
+            if len(body) > watchlist.MAX_BYTES:
+                raise HTTPException(413, TOO_LARGE)
+        if not bytes(body).strip():
+            raise HTTPException(400, 'Файл пустой.')
+
+        def store():
+            with request.app.state.sessions() as db:
+                return watchlist.import_csv(db, bytes(body), 'upload')
+        return await run_in_threadpool(store)
+
+    @app.delete('/api/watchlist', response_model=WatchlistCleared, description='Очищает перечень важных организаций.')
+    def watchlist_clear(db: Session = Depends(session)):
+        return watchlist.clear(db)
 
     @app.get('/api/documents', response_model=list[DocumentOut])
     def documents(stage: Literal['new', 'skipped', 'rejected', 'signal', 'merged', 'error'] | None = None,

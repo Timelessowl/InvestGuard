@@ -30,6 +30,15 @@ export const projectLocationSchema = z.object({
   precision: z.enum(["municipality", "project"]),
 });
 export type ProjectLocation = z.infer<typeof projectLocationSchema>;
+// Important organisations from the ministry list: computed by the API on read, never part of the stored card.
+export const watchlistMatches = ["inn", "name"] as const;
+export type WatchlistMatch = (typeof watchlistMatches)[number];
+export const watchlistMarkSchema = z.object({
+  name: z.string(),
+  section: z.string().nullable().default(null),
+  match: z.enum(watchlistMatches).catch("name"),
+});
+export type WatchlistMark = z.infer<typeof watchlistMarkSchema>;
 export const candidateSchema = z.object({
   id: z.string().min(1),
   company: z.string().min(1),
@@ -92,6 +101,8 @@ export const candidateSchema = z.object({
     })
     .nullable()
     .default(null),
+  // Absent in older backends and in PATCH/POST answers; a malformed mark must not break the whole state.
+  watchlist: watchlistMarkSchema.nullable().default(null).catch(null),
 });
 export type Candidate = z.infer<typeof candidateSchema>;
 export const newSignalSchema = z.object({
@@ -260,6 +271,7 @@ export const eventSchema = z.object({
   processingStatus: z.enum(processingStatuses).catch("new"),
   processingReason: z.string().nullable(),
   candidates: z.array(z.object({ id: z.string(), confidence: z.string() })).default([]),
+  watchlist: z.boolean().default(false).catch(false),
 });
 export type SourceEvent = z.infer<typeof eventSchema>;
 export const eventPageSchema = z.object({
@@ -304,9 +316,79 @@ export interface EventFilters {
   candidate?: string;
   dateFrom?: string;
   dateTo?: string;
+  /** true — only events of listed organisations, false — the rest. */
+  watchlist?: boolean;
   limit?: number;
   offset?: number;
 }
+
+const watchlistBriefSchema = z.object({
+  id: z.number(),
+  type: z.string(),
+  typeTitle: z.string(),
+  title: z.string(),
+  municipality: z.string().nullable().default(null),
+  eventDate: z.string().nullable().default(null),
+});
+export const watchlistOrgSchema = z.object({
+  inn: z.string(),
+  // One row per INN; rows of one organisation share orgId.
+  orgId: z.number().optional(),
+  name: z.string(),
+  section: z.string().nullable().default(null),
+  listNo: z.string().nullable().default(null),
+  activeVacancies: z.number().default(0),
+  signals: watchlistBriefSchema.array().default([]),
+  events90d: z.number().default(0),
+  recentEvents: watchlistBriefSchema.extend({ sourceId: z.string() }).array().default([]),
+  cards: z
+    .object({
+      id: z.string(),
+      company: z.string().default(""),
+      status: statusSchema.catch("new"),
+      match: z.enum(watchlistMatches).catch("name"),
+    })
+    .array()
+    .default([]),
+  lastEventDate: z.string().nullable().default(null),
+});
+export type WatchlistOrg = z.infer<typeof watchlistOrgSchema>;
+export const watchlistImportInfoSchema = z.object({
+  importedAt: z.string(),
+  source: z.string(),
+  rowsTotal: z.number(),
+  rowsAccepted: z.number(),
+  rowsRejected: z.number(),
+});
+export const watchlistOverviewSchema = z.object({
+  items: watchlistOrgSchema.array(),
+  // Organisations, not INNs: one organisation may have several INNs.
+  summary: z.object({
+    total: z.number().default(0),
+    withVacancies: z.number().default(0),
+    withSignals: z.number().default(0),
+    withEvents: z.number().default(0),
+    withCards: z.number().default(0),
+  }),
+  sections: z.array(z.string()).default([]),
+  eventDays: z.number().default(90),
+  lastImport: watchlistImportInfoSchema.nullable().default(null),
+});
+export type WatchlistOverview = z.infer<typeof watchlistOverviewSchema>;
+export const watchlistImportReportSchema = z.object({
+  rowsTotal: z.number(),
+  rowsAccepted: z.number(),
+  rowsRejected: z.number(),
+  organisations: z.number().optional(),
+  // Line numbers and reasons only: the server never echoes cell values.
+  rejected: z.array(z.object({ line: z.number(), reason: z.string() })).default([]),
+  sections: z.number().default(0),
+  previous: z.number().default(0),
+  encoding: z.string().default("utf-8"),
+  delimiter: z.string().default("semicolon"),
+  importedAt: z.string(),
+});
+export type WatchlistImportReport = z.infer<typeof watchlistImportReportSchema>;
 
 export const pilotAnalyticsSchema = z.object({
   confirmationRate: z.string(),

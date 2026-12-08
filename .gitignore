@@ -6,3 +6,20 @@ __pycache__/
 .venv/
 docs/
 invest-guards-promo/backups/
+# Confidential customer lists (important organisations and the like): never in Git, keep them outside the repository.
+# Git compares Cyrillic byte by byte and ignores its case nowhere, so every case is spelled out; the first letter of
+# «важн…организац…» is skipped to cover both cases. Latin names: data files only, not the feature's source files.
+private/
+*[Ww][Aa][Tt][Cc][Hh]*[Ll][Ii][Ss][Tt]*.[CcTt][Ss][Vv]
+*[Ww][Aa][Tt][Cc][Hh]*[Ll][Ii][Ss][Tt]*.[Tt][Xx][Tt]
+*[Ww][Aa][Tt][Cc][Hh]*[Ll][Ii][Ss][Tt]*.[Xx][Ll][Ss]*
+*перечень*
+*Перечень*
+*ПЕРЕЧЕНЬ*
+*ажн*рганизац*
+*АЖН*РГАНИЗАЦ*
+# Local Compose overrides hold the path to the list
+compose.override.yaml
+compose.override.yml
+docker-compose.override.yaml
+docker-compose.override.yml

@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { eventDetailSchema, eventPageSchema, stateSchema } from "./models";
+import {
+  eventDetailSchema, eventPageSchema, stateSchema, watchlistImportReportSchema, watchlistOverviewSchema,
+} from "./models";
 import { isWorkingSource } from "./selectors";
 import { eventQuery } from "../services/repository";
 
@@ -106,11 +108,48 @@ describe("/api/state compatibility", () => {
       processingStatus: "linked", processingReason: null, candidates: [{ id: "INV-0254", confidence: "confirmed" }],
     };
     expect(eventPageSchema.parse({ items: [event], total: 1, limit: 50, offset: 0 }).items[0].candidates[0].id).toBe("INV-0254");
+    expect(eventPageSchema.parse({ items: [event], total: 1, limit: 50, offset: 0 }).items[0].watchlist).toBe(false);
+    expect(eventPageSchema.parse({ items: [{ ...event, watchlist: true }], total: 1, limit: 50, offset: 0 }).items[0].watchlist).toBe(true);
     const detail = eventDetailSchema.parse({ ...event, sourceCompanyId: null, raw: { id: "r-1" }, duplicateOf: null, links: [],
       versions: [{ replacedAt: "2026-11-24T11:00:00+00:00", contentHash: "abc", status: null, fields: {}, raw: {} }] });
     expect(detail.raw).toEqual({ id: "r-1" });
   });
+  it("keeps the watchlist mark optional and tolerant", () => {
+    const listed = { ...card, id: "INV-0300", watchlist: { name: "ООО «Тестовый завод»", section: "Тестовый раздел", match: "inn" } };
+    const byName = { ...card, id: "INV-0301", watchlist: { name: "ООО «Тестовый завод»", match: "fuzzy" } };
+    const broken = { ...card, id: "INV-0302", watchlist: { section: 5 } };
+    const state = stateSchema.parse({ candidates: [card, listed, byName, broken], sources: [oldSource], pilotAnalytics: pilot, pipeline });
+    expect(state.candidates[0].watchlist).toBeNull();
+    expect(state.candidates[1].watchlist).toEqual({ name: "ООО «Тестовый завод»", section: "Тестовый раздел", match: "inn" });
+    expect(state.candidates[2].watchlist).toEqual({ name: "ООО «Тестовый завод»", section: null, match: "name" });
+    expect(state.candidates[3].watchlist).toBeNull();
+  });
+  it("parses the watchlist overview and the import report", () => {
+    const overview = watchlistOverviewSchema.parse({
+      items: [
+        { inn: "0000001011", name: "АО «Тестовый станкозавод»", section: "Тестовый раздел", listNo: "1", activeVacancies: 2,
+          signals: [{ id: 5, type: "vacancy_mass_hiring", typeTitle: "Массовый найм", title: "Массовый найм: тест", municipality: "Ревда",
+            eventDate: "2026-12-01" }],
+          events90d: 1, recentEvents: [{ id: 6, type: "construction_permit", typeTitle: "Разрешение", title: "Цех", sourceId: "egrz" }],
+          cards: [{ id: "INV-0254", company: "Тест", status: "approved", match: "inn" }, { id: "INV-0255", status: "archived", match: "x" }],
+          lastEventDate: "2026-12-01" },
+        { inn: "0000001029", name: "ООО «Пример»" },
+      ],
+      summary: { total: 2, withVacancies: 1 },
+    });
+    expect(overview.items[0].cards[1]).toEqual({ id: "INV-0255", company: "", status: "new", match: "name" });
+    expect(overview.items[0].recentEvents[0]).toMatchObject({ municipality: null, eventDate: null, sourceId: "egrz" });
+    expect(overview.items[1]).toMatchObject({ section: null, activeVacancies: 0, signals: [], cards: [], lastEventDate: null });
+    expect(watchlistOverviewSchema.parse({ items: [{ inn: "0000001011", orgId: 3, name: "Тест" }], summary: {} }).items[0].orgId).toBe(3);
+    expect(overview).toMatchObject({ sections: [], eventDays: 90, lastImport: null, summary: { withCards: 0 } });
+    const report = watchlistImportReportSchema.parse({ rowsTotal: 3, rowsAccepted: 2, rowsRejected: 1,
+      rejected: [{ line: 4, reason: "не сходится контрольная сумма ИНН" }], importedAt: "2026-12-08T10:00:00+00:00" });
+    expect(report).toMatchObject({ sections: 0, previous: 0, encoding: "utf-8", delimiter: "semicolon" });
+    expect(watchlistImportReportSchema.parse({ ...report, organisations: 1 }).organisations).toBe(1);
+  });
   it("builds event filter queries", () => {
+    expect(eventQuery({ watchlist: true })).toBe("?watchlist=true");
+    expect(eventQuery({ watchlist: false, limit: 5 })).toBe("?watchlist=false&limit=5");
     expect(eventQuery({})).toBe("");
     expect(eventQuery({ type: ["vacancy_growth", "construction_permit"], inn: "6661005707", municipality: "Ревда", limit: 20 }))
       .toBe("?type=vacancy_growth&type=construction_permit&inn=6661005707&municipality=%D0%A0%D0%B5%D0%B2%D0%B4%D0%B0&limit=20");

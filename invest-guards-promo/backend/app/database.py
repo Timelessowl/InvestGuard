@@ -216,6 +216,28 @@ class VacancySnapshotRecord(Base):
     categories: Mapped[dict] = mapped_column(JSONB, server_default=text("'{}'::jsonb"))
 
 
+class WatchlistOrgRecord(Base):
+    """Organisation from the confidential ministry list; see app/watchlist.py."""
+    __tablename__ = 'watchlist_orgs'
+    inn: Mapped[str] = mapped_column(Text, primary_key=True)
+    name: Mapped[str] = mapped_column(Text)
+    section: Mapped[str | None] = mapped_column(Text)
+    list_no: Mapped[str | None] = mapped_column(Text)
+    name_key: Mapped[str] = mapped_column(Text, server_default=text("''"))
+    added_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=text('now()'))
+
+
+class WatchlistImportRecord(Base):
+    __tablename__ = 'watchlist_imports'
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    imported_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=text('now()'))
+    source: Mapped[str] = mapped_column(Text)
+    rows_total: Mapped[int] = mapped_column(Integer, server_default=text('0'))
+    rows_accepted: Mapped[int] = mapped_column(Integer, server_default=text('0'))
+    rows_rejected: Mapped[int] = mapped_column(Integer, server_default=text('0'))
+    sha256: Mapped[str | None] = mapped_column(Text)
+
+
 class MetadataRecord(Base):
     __tablename__ = 'app_metadata'
     key: Mapped[str] = mapped_column(Text, primary_key=True)

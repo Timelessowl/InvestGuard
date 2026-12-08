@@ -8,3 +8,13 @@ docs
 *.local
 .env
 .env.*
+# Confidential customer lists never go into an image; the same names as in .gitignore
+**/private/
+**/*[Ww][Aa][Tt][Cc][Hh]*[Ll][Ii][Ss][Tt]*.[CcTt][Ss][Vv]
+**/*[Ww][Aa][Tt][Cc][Hh]*[Ll][Ii][Ss][Tt]*.[Tt][Xx][Tt]
+**/*[Ww][Aa][Tt][Cc][Hh]*[Ll][Ii][Ss][Tt]*.[Xx][Ll][Ss]*
+**/*перечень*
+**/*Перечень*
+**/*ПЕРЕЧЕНЬ*
+**/*ажн*рганизац*
+**/*АЖН*РГАНИЗАЦ*
