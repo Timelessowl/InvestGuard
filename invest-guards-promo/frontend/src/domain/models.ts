@@ -390,6 +390,90 @@ export const watchlistImportReportSchema = z.object({
 });
 export type WatchlistImportReport = z.infer<typeof watchlistImportReportSchema>;
 
+// External data import: CSV from regional organisations, checked row by row and kept aside until an analyst confirms it.
+export const importStatuses = ["validated", "confirmed", "cancelled", "failed"] as const;
+export type ImportStatus = (typeof importStatuses)[number];
+export const importRowStatuses = ["valid", "error", "duplicate"] as const;
+export type ImportRowStatus = (typeof importRowStatuses)[number];
+export const importTemplateSchema = z.object({
+  code: z.string(),
+  title: z.string(),
+  organisations: z.string().default(""),
+  resource: z.string().nullable().default(null),
+  resourceTitle: z.string().nullable().default(null),
+  units: z.array(z.string()).default([]),
+  requireExternalId: z.boolean().default(false),
+  columns: z.array(z.object({ name: z.string(), title: z.string(), help: z.string().default("") })).default([]),
+  eventTypes: z
+    .array(
+      z.object({
+        code: z.string(),
+        title: z.string(),
+        polarity: z.string().default("neutral"),
+        // Every group needs at least one filled column.
+        requires: z.array(z.array(z.string())).default([]),
+        recommends: z.array(z.string()).default([]),
+        description: z.string().nullable().default(null),
+      }),
+    )
+    .default([]),
+  sources: z.array(z.object({ id: z.string(), name: z.string() })).default([]),
+  downloadUrl: z.string(),
+});
+export type ImportTemplate = z.infer<typeof importTemplateSchema>;
+export const importTemplatesSchema = z.object({
+  templates: importTemplateSchema.array(),
+  maxBytes: z.number(),
+  maxRows: z.number(),
+});
+export type ImportTemplates = z.infer<typeof importTemplatesSchema>;
+export const importBatchSchema = z.object({
+  id: z.string(),
+  sourceId: z.string(),
+  sourceName: z.string(),
+  template: z.string(),
+  templateTitle: z.string(),
+  filename: z.string().nullable().default(null),
+  sizeBytes: z.number().default(0),
+  sha256: z.string().default(""),
+  encoding: z.string().nullable().default(null),
+  delimiter: z.string().nullable().default(null),
+  missingColumns: z.array(z.string()).default([]),
+  uploadedAt: z.string(),
+  // An unknown status offers no actions.
+  status: z.enum(importStatuses).catch("failed"),
+  error: z.string().nullable().default(null),
+  totalRows: z.number().default(0),
+  validRows: z.number().default(0),
+  errorRows: z.number().default(0),
+  duplicateRows: z.number().default(0),
+  updateRows: z.number().default(0),
+  warningRows: z.number().default(0),
+  inserted: z.number().default(0),
+  updated: z.number().default(0),
+  unchanged: z.number().default(0),
+  confirmedAt: z.string().nullable().default(null),
+  cancelledAt: z.string().nullable().default(null),
+});
+export type ImportBatch = z.infer<typeof importBatchSchema>;
+export const importRowSchema = z.object({
+  row: z.number(),
+  status: z.enum(importRowStatuses).catch("error"),
+  action: z.enum(["insert", "update"]).nullable().default(null).catch(null),
+  errors: z.array(z.string()).default([]),
+  warnings: z.array(z.string()).default([]),
+  data: z.record(z.string(), z.string()).default({}),
+});
+export type ImportRow = z.infer<typeof importRowSchema>;
+export const importBatchDetailSchema = importBatchSchema.extend({
+  // The same file was uploaded before: the earlier batch is shown.
+  reused: z.boolean().default(false),
+  rows: importRowSchema.array().default([]),
+  rowsTotal: z.number().default(0),
+  rowsFilter: z.string().default("all"),
+});
+export type ImportBatchDetail = z.infer<typeof importBatchDetailSchema>;
+
 export const pilotAnalyticsSchema = z.object({
   confirmationRate: z.string(),
   medianReview: z.string(),

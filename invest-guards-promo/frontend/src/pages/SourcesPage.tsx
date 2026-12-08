@@ -10,6 +10,7 @@ import {
   Database,
   CircleSlash,
   PlugZap,
+  FileUp,
 } from "lucide-react";
 import { useApp } from "../app/AppProvider";
 import { track } from "../services/analytics";
@@ -24,6 +25,7 @@ import {
 } from "../domain/models";
 import { isWorkingSource } from "../domain/selectors";
 import { Panel, Spinner, StatCard, BarChart } from "../components/ui";
+import ImportPanel from "../components/ImportPanel";
 
 const stageBadge: Record<DocumentStage, string> = {
   new: "status-new",
@@ -61,11 +63,15 @@ export default function SourcesPage() {
   const [stage, setStage] = useState<DocumentStage | "all">("all");
   const [documents, setDocuments] = useState<CollectedDocument[] | null>(null);
   const [documentsError, setDocumentsError] = useState<string | null>(null);
+  const [importTarget, setImportTarget] = useState<{ id: string } | null>(null);
   const stages = pipeline?.stages ?? {};
   const usage = pipeline?.usage;
   const totalDocuments = Object.values(stages).reduce((sum, value) => sum + value, 0);
   const signals = (stages.signal ?? 0) + (stages.merged ?? 0);
   const active = sources.filter(isWorkingSource).length;
+  // File-only sources are filled by uploads: they are neither working nor broken.
+  const fileOnly = sources.filter((source) => source.connection === "manual_only").length;
+  const automatic = sources.length - fileOnly;
   const sourceNames = Object.fromEntries(sources.map((source) => [source.id, source.name]));
   useEffect(() => {
     let current = true;
@@ -141,15 +147,18 @@ export default function SourcesPage() {
         <div>
           <span className="eyebrow">Источники и обнаружение</span>
           <h1>Источники данных</h1>
-          <p>Открытые ленты СМИ, сбор по расписанию и разбор сигналов с помощью GigaChat.</p>
+          <p>Открытые ленты СМИ, сбор по расписанию, разбор сигналов с помощью GigaChat и импорт данных организаций.</p>
         </div>
         <span className="context-tag">RSS · автоматический сбор</span>
       </div>
       <div className="stats-grid">
         <StatCard
           label="Работающих источников"
-          value={`${active} / ${sources.length}`}
-          note={active === sources.length ? "Все источники доступны" : "Есть источник, требующий внимания"}
+          value={`${active} / ${automatic}`}
+          note={
+            (active === automatic ? "Все источники доступны" : "Есть источник, требующий внимания") +
+            (fileOnly ? ` · ещё ${fileOnly} с загрузкой файлом` : "")
+          }
           accent
         />
         <StatCard label="Документов собрано" value={totalDocuments.toLocaleString("ru")} note={`В очереди на разбор: ${stages.new ?? 0}`} />
@@ -180,12 +189,16 @@ export default function SourcesPage() {
                   </span>
                   <div>
                     <h3>
-                      <a href={source.url} target="_blank" rel="noreferrer noopener">
-                        {source.name} <ExternalLink size={13} aria-hidden="true" />
-                      </a>
+                      {source.url ? (
+                        <a href={source.url} target="_blank" rel="noreferrer noopener">
+                          {source.name} <ExternalLink size={13} aria-hidden="true" />
+                        </a>
+                      ) : (
+                        source.name
+                      )}
                     </h3>
                     <p>
-                      {source.category} · {source.schedule}
+                      {source.category} · {source.kind === "import" ? "загрузка CSV" : source.schedule}
                       {source.kind === "dzen" && " · поиск через браузер, фильтр кликбейта"}
                     </p>
                   </div>
@@ -218,7 +231,9 @@ export default function SourcesPage() {
                       <span>{source.signals} сигналов</span>
                     </>
                   )}
-                  <span>Последний сбор: {source.lastRun}</span>
+                  <span>
+                    {source.kind === "import" ? "Последняя загрузка" : "Последний сбор"}: {source.lastRun}
+                  </span>
                   {source.errors7d > 0 && <span>Ошибок за 7 дней: {source.errors7d}</span>}
                   {source.lastError && (
                     <span className={source.status === "retry" ? "source-error" : undefined}>
@@ -226,24 +241,33 @@ export default function SourcesPage() {
                       {source.lastError}
                     </span>
                   )}
-                  {source.produces === "events" && (
-                    <button
-                      className="button button-small"
-                      disabled={busy || source.connection === "manual_only"}
-                      onClick={() => void check(source.id, source.name)}
-                    >
-                      {checking === source.id ? <Spinner /> : <PlugZap size={16} aria-hidden="true" />}
-                      Проверить
+                  {source.kind === "import" ? (
+                    <button className="button button-small" disabled={busy} onClick={() => setImportTarget({ id: source.id })}>
+                      <FileUp size={16} aria-hidden="true" />
+                      Загрузить CSV
                     </button>
+                  ) : (
+                    <>
+                      {source.produces === "events" && (
+                        <button
+                          className="button button-small"
+                          disabled={busy || source.connection === "manual_only"}
+                          onClick={() => void check(source.id, source.name)}
+                        >
+                          {checking === source.id ? <Spinner /> : <PlugZap size={16} aria-hidden="true" />}
+                          Проверить
+                        </button>
+                      )}
+                      <button
+                        className="button button-small"
+                        disabled={busy || source.status === "disabled" || source.status === "not_configured" || source.connection === "manual_only"}
+                        onClick={() => void collect(source.id)}
+                      >
+                        {collecting === source.id ? <Spinner /> : <RotateCw size={16} aria-hidden="true" />}
+                        Собрать сейчас
+                      </button>
+                    </>
                   )}
-                  <button
-                    className="button button-small"
-                    disabled={busy || source.status === "disabled" || source.status === "not_configured" || source.connection === "manual_only"}
-                    onClick={() => void collect(source.id)}
-                  >
-                    {collecting === source.id ? <Spinner /> : <RotateCw size={16} aria-hidden="true" />}
-                    Собрать сейчас
-                  </button>
                 </div>
               </li>
             ))}
@@ -277,6 +301,7 @@ export default function SourcesPage() {
           </div>
         </Panel>
       </div>
+      <ImportPanel requestedSource={importTarget} />
       <section className="panel documents-panel" aria-labelledby="documents-title">
         <div className="panel-heading">
           <div>

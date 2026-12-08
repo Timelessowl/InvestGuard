@@ -1,12 +1,14 @@
 import { z } from "zod";
 import {
   candidateSchema, chatReplySchema, collectResultSchema, documentSchema, eventDetailSchema, eventPageSchema, eventSchema,
-  eventTypeSchema, newSignalSchema, processResultSchema, sourceCheckSchema, sourceRunSchema, stateSchema,
-  watchlistImportReportSchema, watchlistOverviewSchema,
+  eventTypeSchema, importBatchDetailSchema, importBatchSchema, importTemplatesSchema, newSignalSchema, processResultSchema,
+  sourceCheckSchema, sourceRunSchema, stateSchema, watchlistImportReportSchema, watchlistOverviewSchema,
   type Candidate, type ChatMessage, type ChatReply, type CollectResult, type CollectedDocument, type DocumentStage,
-  type EventFilters, type EventPage, type EventType, type NewSignal, type ProcessResult, type SourceCheck, type SourceEvent,
-  type SourceEventDetail, type SourceRun, type WatchlistImportReport, type WatchlistOverview, type WorkspaceState,
+  type EventFilters, type EventPage, type EventType, type ImportBatch, type ImportBatchDetail, type ImportTemplates, type NewSignal,
+  type ProcessResult, type SourceCheck, type SourceEvent, type SourceEventDetail, type SourceRun, type WatchlistImportReport,
+  type WatchlistOverview, type WorkspaceState,
 } from "../domain/models";
+import type { RowFilter } from "../domain/imports";
 
 export type CandidatePatch = Partial<Pick<Candidate, "status" | "owner" | "nextAction">>;
 export interface InvestmentRepository {
@@ -31,6 +33,14 @@ export interface InvestmentRepository {
   /** Replaces the whole list with the CSV text; the report names rejected lines, never their content. */
   importWatchlist(text: string): Promise<WatchlistImportReport>;
   clearWatchlist(): Promise<{ removed: number }>;
+  /** Import templates with required fields by event type, and the file limits. */
+  importTemplates(): Promise<ImportTemplates>;
+  imports(): Promise<ImportBatch[]>;
+  importBatch(id: string, rows?: RowFilter, offset?: number): Promise<ImportBatchDetail>;
+  /** Sends the file as is; the server checks it and keeps the rows aside until confirmImport. */
+  uploadImport(sourceId: string, template: string, file: Blob, filename: string): Promise<ImportBatchDetail>;
+  confirmImport(id: string): Promise<ImportBatchDetail>;
+  cancelImport(id: string): Promise<ImportBatchDetail>;
   subscribe(listener: () => void): () => void;
 }
 
@@ -49,7 +59,7 @@ export class HttpInvestmentRepository implements InvestmentRepository {
       const response = await this.fetcher(`${this.baseUrl}${path}`, {
         method, signal: controller.signal, cache: "no-store",
         headers: body === undefined ? undefined : { "Content-Type": contentType },
-        body: body === undefined ? undefined : json ? JSON.stringify(body) : String(body),
+        body: body === undefined ? undefined : json ? JSON.stringify(body) : body instanceof Blob ? body : String(body),
       });
       if (!response.ok) {
         const error = await response.json().catch(() => null);
@@ -118,6 +128,26 @@ export class HttpInvestmentRepository implements InvestmentRepository {
   }
   clearWatchlist() {
     return this.request("/watchlist", z.object({ removed: z.number() }), "DELETE");
+  }
+  importTemplates() {
+    return this.request("/imports/templates", importTemplatesSchema);
+  }
+  imports() {
+    return this.request("/imports?limit=20", importBatchSchema.array());
+  }
+  importBatch(id: string, rows: RowFilter = "all", offset = 0) {
+    return this.request(`/imports/${encodeURIComponent(id)}?rows=${rows}&limit=100&offset=${offset}`, importBatchDetailSchema);
+  }
+  uploadImport(sourceId: string, template: string, file: Blob, filename: string) {
+    const params = new URLSearchParams({ sourceId, template, filename });
+    // A large register takes seconds to check: up to 5 MB and 20 000 rows.
+    return this.request(`/imports?${params}`, importBatchDetailSchema, "POST", file, 120000, "text/csv");
+  }
+  confirmImport(id: string) {
+    return this.request(`/imports/${encodeURIComponent(id)}/confirm`, importBatchDetailSchema, "POST", { dataAllowed: true }, 120000);
+  }
+  cancelImport(id: string) {
+    return this.request(`/imports/${encodeURIComponent(id)}/cancel`, importBatchDetailSchema, "POST");
   }
   subscribe(listener: () => void) {
     // Shared state refreshes without requiring a WebSocket or extra container.
