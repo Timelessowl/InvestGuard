@@ -9,9 +9,9 @@ MODULES = ('news', 'imports', 'trudvsem', 'torgi', 'derived')
 # Kinds reserved for later prompts: shown as "not configured", never as a working integration.
 PLANNED = {
     'hh': 'Адаптер HeadHunter не подключён: нужен доступ к API hh.ru.',
-    # egrz.ru has no documented open API, only the internal backend of its site: the register comes as an import of the
-    # portal's open data export (source «egrz», template format 'egrz').
-    'egrz': 'Автоматическая загрузка ЕГРЗ не подключена: у портала нет документированного открытого API. '
+    # No API for reading the register is confirmed (its description on gge.ru was not readable), only the internal backend of
+    # the site: the register comes as an import of the portal's open data export (source «egrz», template format 'egrz').
+    'egrz': 'Автоматическая загрузка ЕГРЗ не подключена: открытый API для чтения реестра не подтверждён. '
             'Загрузите выгрузку «в формате открытых данных» в источник «ЕГРЗ» через импорт.',
 }
 
