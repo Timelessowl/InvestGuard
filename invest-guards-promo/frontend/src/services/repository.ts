@@ -1,13 +1,18 @@
 import { z } from "zod";
 import {
-  candidateSchema, chatReplySchema, collectResultSchema, documentSchema, eventDetailSchema, eventPageSchema, eventSchema,
-  eventTypeSchema, newSignalSchema, processResultSchema, projectHistorySchema, relatedProjectsSchema, sourceCheckSchema,
-  sourceRunSchema, splitResultSchema, stateSchema, watchlistImportReportSchema, watchlistOverviewSchema,
-  type Candidate, type ChatMessage, type ChatReply, type CollectResult, type CollectedDocument, type DocumentStage,
-  type EventFilters, type EventPage, type EventType, type NewSignal, type ProcessResult, type ProjectHistory, type ProjectPatch,
+  candidateSchema, chatReplySchema, collectResultSchema, constructionProjectDetailSchema, constructionProjectPageSchema,
+  documentSchema, eventDetailSchema, eventPageSchema, eventSchema, eventTypeSchema, importBatchDetailSchema,
+  importBatchSchema, importTemplatesSchema, landLotDetailSchema, landLotPageSchema, landReferenceSchema, newSignalSchema,
+  processResultSchema, projectHistorySchema, relatedProjectsSchema, sourceCheckSchema, sourceRunSchema, splitResultSchema,
+  stateSchema, watchlistImportReportSchema, watchlistOverviewSchema,
+  type Candidate, type ChatMessage, type ChatReply, type CollectResult, type CollectedDocument, type ConstructionFilters,
+  type ConstructionProjectDetail, type ConstructionProjectPage, type DocumentStage, type EventFilters, type EventPage,
+  type EventType, type ImportBatch, type ImportBatchDetail, type ImportTemplates, type LandLotDetail, type LandLotFilters,
+  type LandLotPage, type LandReference, type NewSignal, type ProcessResult, type ProjectHistory, type ProjectPatch,
   type RelatedProjects, type SourceCheck, type SourceEvent, type SourceEventDetail, type SourceRun, type SplitRequest,
   type WatchlistImportReport, type WatchlistOverview, type WorkspaceState,
 } from "../domain/models";
+import type { RowFilter } from "../domain/imports";
 
 export type CandidatePatch = Partial<Pick<Candidate, "status" | "owner" | "nextAction">>;
 export interface InvestmentRepository {
@@ -40,6 +45,22 @@ export interface InvestmentRepository {
   split(id: string, request: SplitRequest): Promise<{ source: Candidate; target: Candidate }>;
   linkEvent(eventId: number, candidateId: string, options?: { reason?: string; sameOrganization?: boolean }): Promise<Candidate>;
   unlinkEvent(eventId: number, candidateId: string, reason?: string): Promise<Candidate>;
+
+  /** Import templates with required fields by event type, and the file limits. */
+  importTemplates(): Promise<ImportTemplates>;
+  imports(): Promise<ImportBatch[]>;
+  importBatch(id: string, rows?: RowFilter, offset?: number): Promise<ImportBatchDetail>;
+  /** Sends the file as is; the server checks it and keeps the rows aside until confirmImport. */
+  uploadImport(sourceId: string, template: string, file: Blob, filename: string): Promise<ImportBatchDetail>;
+  confirmImport(id: string): Promise<ImportBatchDetail>;
+  cancelImport(id: string): Promise<ImportBatchDetail>;
+  /** Auction lots (ГИС Торги) with their current status; residential lots only on request (scored: false). */
+  landLots(filters?: LandLotFilters): Promise<LandLotPage>;
+  landLot(id: number): Promise<LandLotDetail>;
+  landReference(): Promise<LandReference>;
+  /** Objects of the expertise register (ЕГРЗ) with their latest conclusion; housing only on request (scored: false). */
+  constructionProjects(filters?: ConstructionFilters): Promise<ConstructionProjectPage>;
+  constructionProject(id: number): Promise<ConstructionProjectDetail>;
   subscribe(listener: () => void): () => void;
 }
 
@@ -58,7 +79,7 @@ export class HttpInvestmentRepository implements InvestmentRepository {
       const response = await this.fetcher(`${this.baseUrl}${path}`, {
         method, signal: controller.signal, cache: "no-store",
         headers: body === undefined ? undefined : { "Content-Type": contentType },
-        body: body === undefined ? undefined : json ? JSON.stringify(body) : String(body),
+        body: body === undefined ? undefined : json ? JSON.stringify(body) : body instanceof Blob ? body : String(body),
       });
       if (!response.ok) {
         const error = await response.json().catch(() => null);
@@ -150,6 +171,42 @@ export class HttpInvestmentRepository implements InvestmentRepository {
     const query = reason ? `?reason=${encodeURIComponent(reason)}` : "";
     return this.request(`/events/${encodeURIComponent(String(eventId))}/link/${encodeURIComponent(candidateId)}${query}`, candidateSchema, "DELETE");
   }
+
+  importTemplates() {
+    return this.request("/imports/templates", importTemplatesSchema);
+  }
+  imports() {
+    return this.request("/imports?limit=20", importBatchSchema.array());
+  }
+  importBatch(id: string, rows: RowFilter = "all", offset = 0) {
+    return this.request(`/imports/${encodeURIComponent(id)}?rows=${rows}&limit=100&offset=${offset}`, importBatchDetailSchema);
+  }
+  uploadImport(sourceId: string, template: string, file: Blob, filename: string) {
+    const params = new URLSearchParams({ sourceId, template, filename });
+    // A large register takes seconds to check: up to 5 MB and 20 000 rows.
+    return this.request(`/imports?${params}`, importBatchDetailSchema, "POST", file, 120000, "text/csv");
+  }
+  confirmImport(id: string) {
+    return this.request(`/imports/${encodeURIComponent(id)}/confirm`, importBatchDetailSchema, "POST", { dataAllowed: true }, 120000);
+  }
+  cancelImport(id: string) {
+    return this.request(`/imports/${encodeURIComponent(id)}/cancel`, importBatchDetailSchema, "POST");
+  }
+  landLots(filters: LandLotFilters = {}) {
+    return this.request(`/land-lots${landLotQuery(filters)}`, landLotPageSchema);
+  }
+  landLot(id: number) {
+    return this.request(`/land-lots/${encodeURIComponent(String(id))}`, landLotDetailSchema);
+  }
+  landReference() {
+    return this.request("/land-lots/reference", landReferenceSchema);
+  }
+  constructionProjects(filters: ConstructionFilters = {}) {
+    return this.request(`/construction-projects${constructionQuery(filters)}`, constructionProjectPageSchema);
+  }
+  constructionProject(id: number) {
+    return this.request(`/construction-projects/${encodeURIComponent(String(id))}`, constructionProjectDetailSchema);
+  }
   subscribe(listener: () => void) {
     // Shared state refreshes without requiring a WebSocket or extra container.
     const refresh = () => { if (document.visibilityState === "visible") listener(); };
@@ -173,6 +230,33 @@ export function eventQuery(filters: EventFilters) {
     watchlist: filters.watchlist === undefined ? undefined : String(filters.watchlist), limit: filters.limit, offset: filters.offset,
   };
   for (const [key, value] of Object.entries(single)) {
+    if (value !== undefined && value !== "") params.set(key, String(value));
+  }
+  const query = params.toString();
+  return query ? `?${query}` : "";
+}
+
+export function landLotQuery(filters: LandLotFilters) {
+  const params = new URLSearchParams();
+  const values: Record<string, string | number | boolean | undefined> = {
+    class: filters.landClass, status: filters.status, property: filters.property, deal: filters.deal,
+    municipality: filters.municipality, q: filters.q?.trim(), scored: filters.scored, winner: filters.winner,
+    limit: filters.limit, offset: filters.offset,
+  };
+  for (const [key, value] of Object.entries(values)) {
+    if (value !== undefined && value !== "") params.set(key, String(value));
+  }
+  const query = params.toString();
+  return query ? `?${query}` : "";
+}
+
+export function constructionQuery(filters: ConstructionFilters) {
+  const params = new URLSearchParams();
+  const values: Record<string, string | number | boolean | undefined> = {
+    class: filters.objectClass, result: filters.result, municipality: filters.municipality, q: filters.q?.trim(),
+    scored: filters.scored, inn: filters.inn, repeat: filters.repeat, limit: filters.limit, offset: filters.offset,
+  };
+  for (const [key, value] of Object.entries(values)) {
     if (value !== undefined && value !== "") params.set(key, String(value));
   }
   const query = params.toString();

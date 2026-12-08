@@ -158,6 +158,11 @@ class SourceAdapter(ABC):
     def fetch(self, cursor: dict | None) -> Iterator[Batch]:
         ...
 
+    def attach(self, db):
+        """The runner hands over its session before fetch, for an adapter that needs stored state (auction lots for their
+        protocols). It never commits that session; an adapter that pauses between requests reads through short sessions
+        of its own on db.get_bind(), so the runner's transaction does not stay open through the pauses."""
+
     def snapshot_finished(self, db, started_at):
         """Called after the last batch of a full export (snapshot_complete). started_at is when this export began,
         possibly in an earlier partial run continued by cursor: records with last_seen_at < started_at disappeared."""

@@ -179,6 +179,30 @@ export const hiringStatsSchema = z.object({
   activeSignals: z.number().default(0),
 });
 export type HiringStats = z.infer<typeof hiringStatsSchema>;
+// Auction sources (ГИС Торги): stored lots by status and land use; absent for other sources and older backends.
+export const landStatsSchema = z.object({
+  lots: z.number().default(0),
+  open: z.number().default(0),
+  industrial: z.number().default(0),
+  commercial: z.number().default(0),
+  residential: z.number().default(0),
+  awarded: z.number().default(0),
+  withInn: z.number().default(0),
+  contracts: z.number().default(0),
+  cancelled: z.number().default(0),
+});
+export type LandStats = z.infer<typeof landStatsSchema>;
+// Expertise register sources (ЕГРЗ): objects, conclusions and their results; absent for other sources and older backends.
+export const constructionStatsSchema = z.object({
+  projects: z.number().default(0),
+  conclusions: z.number().default(0),
+  positive: z.number().default(0),
+  negative: z.number().default(0),
+  repeats: z.number().default(0),
+  residential: z.number().default(0),
+  withInn: z.number().default(0),
+});
+export type ConstructionStats = z.infer<typeof constructionStatsSchema>;
 export const sourceSchema = z.object({
   id: z.string(),
   name: z.string(),
@@ -204,6 +228,8 @@ export const sourceSchema = z.object({
     .nullable()
     .default(null),
   hiring: hiringStatsSchema.nullable().default(null),
+  land: landStatsSchema.nullable().default(null).catch(null),
+  construction: constructionStatsSchema.nullable().default(null).catch(null),
   lastRun: z.string(),
   lastError: z.string().nullable().default(null),
   status: z.enum(sourceStatuses).catch("retry"),
@@ -292,6 +318,196 @@ export const eventPageSchema = z.object({
   offset: z.number(),
 });
 export type EventPage = z.infer<typeof eventPageSchema>;
+// Lot of public auctions with its current status. Winner fields are filled only for a legal entity with an INN.
+export const landLotStatuses = ["published", "cancelled", "finished", "awarded", "contract"] as const;
+export type LandLotStatus = (typeof landLotStatuses)[number];
+export const landLotSchema = z.object({
+  id: z.number(),
+  sourceId: z.string(),
+  noticeNumber: z.string(),
+  lotNumber: z.number(),
+  noticeVersion: z.number().nullable().default(null),
+  title: z.string(),
+  biddingType: z.string().nullable().default(null),
+  biddingForm: z.string().nullable().default(null),
+  dealType: z.string(),
+  dealTitle: z.string(),
+  propertyType: z.string(),
+  propertyTitle: z.string(),
+  landCategory: z.string().nullable().default(null),
+  vriCode: z.string().nullable().default(null),
+  vriText: z.string().nullable().default(null),
+  landUseClass: z.string(),
+  landUseTitle: z.string(),
+  scored: z.boolean().default(true),
+  municipality: z.string().nullable().default(null),
+  address: z.string().nullable().default(null),
+  cadastralNumber: z.string().nullable().default(null),
+  areaM2: z.number().nullable().default(null),
+  startPrice: z.number().nullable().default(null),
+  priceUnit: z.string().nullable().default(null),
+  leaseYears: z.number().nullable().default(null),
+  organizerName: z.string().nullable().default(null),
+  publishedAt: z.string().nullable().default(null),
+  bidEndAt: z.string().nullable().default(null),
+  // Planned date of the auction from the notice and its actual end from the protocol.
+  auctionAt: z.string().nullable().default(null),
+  auctionEndAt: z.string().nullable().default(null),
+  regionCode: z.string().nullable().default(null),
+  // Open set: an unknown status is shown as it comes instead of failing the list.
+  status: z.string(),
+  statusTitle: z.string(),
+  statusAt: z.string().nullable().default(null),
+  statusNote: z.string().nullable().default(null),
+  winnerKind: z.string().nullable().default(null),
+  winnerName: z.string().nullable().default(null),
+  winnerInn: z.string().nullable().default(null),
+  finalPrice: z.number().nullable().default(null),
+  contractDate: z.string().nullable().default(null),
+  contractPrice: z.number().nullable().default(null),
+  url: z.string().nullable().default(null),
+});
+export type LandLot = z.infer<typeof landLotSchema>;
+export const landLotEventSchema = z.object({
+  id: z.number(),
+  type: z.string(),
+  typeTitle: z.string(),
+  stage: z.string(),
+  title: z.string(),
+  eventDate: z.string().nullable(),
+  status: z.string().nullable(),
+  companyName: z.string().nullable(),
+  inn: z.string().nullable(),
+  processingStatus: z.enum(processingStatuses).catch("new"),
+  url: z.string().nullable(),
+});
+export type LandLotEvent = z.infer<typeof landLotEventSchema>;
+export const landLotDetailSchema = landLotSchema.extend({ events: landLotEventSchema.array() });
+export type LandLotDetail = z.infer<typeof landLotDetailSchema>;
+export const landLotPageSchema = z.object({
+  items: landLotSchema.array(),
+  total: z.number(),
+  limit: z.number(),
+  offset: z.number(),
+});
+export type LandLotPage = z.infer<typeof landLotPageSchema>;
+const landReferenceItemSchema = z.object({
+  code: z.string(),
+  title: z.string(),
+  scored: z.boolean().nullable().default(null),
+  land: z.boolean().nullable().default(null),
+});
+export const landReferenceSchema = z.object({
+  classes: landReferenceItemSchema.array(),
+  propertyTypes: landReferenceItemSchema.array(),
+  deals: landReferenceItemSchema.array(),
+  statuses: landReferenceItemSchema.array(),
+});
+export type LandReference = z.infer<typeof landReferenceSchema>;
+export interface LandLotFilters {
+  /** Land use class; "residential" lots are context, never investment signals. */
+  landClass?: string;
+  status?: string;
+  property?: string;
+  deal?: string;
+  municipality?: string;
+  q?: string;
+  /** false — only residential lots, true — all the rest. */
+  scored?: boolean;
+  /** true — only lots won by a legal entity with an INN. */
+  winner?: boolean;
+  limit?: number;
+  offset?: number;
+}
+// Object of the expertise register (ЕГРЗ) with its latest conclusion. The developer is named only when it is an
+// organisation; of entrepreneurs and private persons only the kind is kept.
+export const constructionProjectSchema = z.object({
+  id: z.number(),
+  sourceId: z.string(),
+  objectName: z.string(),
+  address: z.string().nullable().default(null),
+  municipality: z.string().nullable().default(null),
+  functionalPurpose: z.string().nullable().default(null),
+  objectClass: z.string(),
+  objectClassTitle: z.string(),
+  scored: z.boolean().default(true),
+  workType: z.string().nullable().default(null),
+  developerKind: z.string(),
+  developerKindTitle: z.string(),
+  developerName: z.string().nullable().default(null),
+  developerInn: z.string().nullable().default(null),
+  conclusionCount: z.number(),
+  firstConclusionOn: z.string().nullable().default(null),
+  lastConclusionOn: z.string().nullable().default(null),
+  latestNumber: z.string().nullable().default(null),
+  latestResult: z.string().nullable().default(null),
+  latestResultTitle: z.string().nullable().default(null),
+});
+export type ConstructionProject = z.infer<typeof constructionProjectSchema>;
+export const constructionConclusionSchema = z.object({
+  id: z.number(),
+  number: z.string(),
+  issuedOn: z.string().nullable().default(null),
+  registeredOn: z.string().nullable().default(null),
+  result: z.string(),
+  resultTitle: z.string(),
+  expertiseFormTitle: z.string().nullable().default(null),
+  expertiseObjectTitle: z.string().nullable().default(null),
+  objectName: z.string(),
+  functionalPurpose: z.string().nullable().default(null),
+  workType: z.string().nullable().default(null),
+  developerKind: z.string(),
+  developerName: z.string().nullable().default(null),
+  developerInn: z.string().nullable().default(null),
+  customerName: z.string().nullable().default(null),
+  expertName: z.string().nullable().default(null),
+  technicalError: z.string().nullable().default(null),
+  isRepeat: z.boolean().default(false),
+  /** Card of the conclusion on egrz.ru; null for numbers of the older format and from older backends. */
+  url: z.string().nullable().default(null),
+});
+export type ConstructionConclusion = z.infer<typeof constructionConclusionSchema>;
+export const constructionEventSchema = z.object({
+  id: z.number(),
+  type: z.string(),
+  typeTitle: z.string(),
+  stage: z.string(),
+  title: z.string(),
+  eventDate: z.string().nullable(),
+  status: z.string().nullable(),
+  companyName: z.string().nullable(),
+  inn: z.string().nullable(),
+  processingStatus: z.enum(processingStatuses).catch("new"),
+  conclusionNumber: z.string().nullable().default(null),
+});
+export type ConstructionEvent = z.infer<typeof constructionEventSchema>;
+export const constructionProjectDetailSchema = constructionProjectSchema.extend({
+  conclusions: constructionConclusionSchema.array(),
+  events: constructionEventSchema.array(),
+  registryUrl: z.string(),
+});
+export type ConstructionProjectDetail = z.infer<typeof constructionProjectDetailSchema>;
+export const constructionProjectPageSchema = z.object({
+  items: constructionProjectSchema.array(),
+  total: z.number(),
+  limit: z.number(),
+  offset: z.number(),
+});
+export type ConstructionProjectPage = z.infer<typeof constructionProjectPageSchema>;
+export interface ConstructionFilters {
+  /** Object class of the land use reference; "residential" objects are context, never investment signals. */
+  objectClass?: string;
+  result?: "positive" | "negative";
+  municipality?: string;
+  q?: string;
+  /** false — only housing, true — all the rest. */
+  scored?: boolean;
+  inn?: string;
+  /** true — only objects with a repeat expertise. */
+  repeat?: boolean;
+  limit?: number;
+  offset?: number;
+}
 export const eventDetailSchema = eventSchema.extend({
   sourceCompanyId: z.string().nullable(),
   raw: z.record(z.string(), z.unknown()),
@@ -315,6 +531,10 @@ export const eventDetailSchema = eventSchema.extend({
       raw: z.record(z.string(), z.unknown()),
     }),
   ),
+  // Auction lot of the event (ГИС Торги), absent for other sources.
+  lot: landLotSchema.nullable().default(null).catch(null),
+  // Object of the expertise register (ЕГРЗ), absent for other sources.
+  project: constructionProjectSchema.nullable().default(null).catch(null),
 });
 export type SourceEventDetail = z.infer<typeof eventDetailSchema>;
 export interface EventFilters {
@@ -513,6 +733,94 @@ export interface SplitRequest {
   city?: string;
   reason?: string;
 }
+
+// External data import: CSV from regional organisations, checked row by row and kept aside until an analyst confirms it.
+export const importStatuses = ["validated", "confirmed", "cancelled", "failed"] as const;
+export type ImportStatus = (typeof importStatuses)[number];
+export const importRowStatuses = ["valid", "error", "duplicate"] as const;
+export type ImportRowStatus = (typeof importRowStatuses)[number];
+export const importTemplateSchema = z.object({
+  code: z.string(),
+  title: z.string(),
+  organisations: z.string().default(""),
+  resource: z.string().nullable().default(null),
+  resourceTitle: z.string().nullable().default(null),
+  units: z.array(z.string()).default([]),
+  requireExternalId: z.boolean().default(false),
+  // events: our columns; egrz: the expertise register export uploaded as the portal gives it
+  format: z.enum(["events", "egrz"]).default("events").catch("events"),
+  columns: z.array(z.object({ name: z.string(), title: z.string(), help: z.string().default("") })).default([]),
+  eventTypes: z
+    .array(
+      z.object({
+        code: z.string(),
+        title: z.string(),
+        polarity: z.string().default("neutral"),
+        // Every group needs at least one filled column.
+        requires: z.array(z.array(z.string())).default([]),
+        recommends: z.array(z.string()).default([]),
+        description: z.string().nullable().default(null),
+        // Units a value of this type may use in the template.
+        units: z.array(z.string()).default([]),
+      }),
+    )
+    .default([]),
+  sources: z.array(z.object({ id: z.string(), name: z.string() })).default([]),
+  downloadUrl: z.string(),
+});
+export type ImportTemplate = z.infer<typeof importTemplateSchema>;
+export const importTemplatesSchema = z.object({
+  templates: importTemplateSchema.array(),
+  maxBytes: z.number(),
+  maxRows: z.number(),
+});
+export type ImportTemplates = z.infer<typeof importTemplatesSchema>;
+export const importBatchSchema = z.object({
+  id: z.string(),
+  sourceId: z.string(),
+  sourceName: z.string(),
+  template: z.string(),
+  templateTitle: z.string(),
+  filename: z.string().nullable().default(null),
+  sizeBytes: z.number().default(0),
+  sha256: z.string().default(""),
+  encoding: z.string().nullable().default(null),
+  delimiter: z.string().nullable().default(null),
+  missingColumns: z.array(z.string()).default([]),
+  uploadedAt: z.string(),
+  // An unknown status offers no actions.
+  status: z.enum(importStatuses).catch("failed"),
+  error: z.string().nullable().default(null),
+  totalRows: z.number().default(0),
+  validRows: z.number().default(0),
+  errorRows: z.number().default(0),
+  duplicateRows: z.number().default(0),
+  updateRows: z.number().default(0),
+  warningRows: z.number().default(0),
+  inserted: z.number().default(0),
+  updated: z.number().default(0),
+  unchanged: z.number().default(0),
+  confirmedAt: z.string().nullable().default(null),
+  cancelledAt: z.string().nullable().default(null),
+});
+export type ImportBatch = z.infer<typeof importBatchSchema>;
+export const importRowSchema = z.object({
+  row: z.number(),
+  status: z.enum(importRowStatuses).catch("error"),
+  action: z.enum(["insert", "update"]).nullable().default(null).catch(null),
+  errors: z.array(z.string()).default([]),
+  warnings: z.array(z.string()).default([]),
+  data: z.record(z.string(), z.string()).default({}),
+});
+export type ImportRow = z.infer<typeof importRowSchema>;
+export const importBatchDetailSchema = importBatchSchema.extend({
+  // The same file was uploaded before: the earlier batch is shown.
+  reused: z.boolean().default(false),
+  rows: importRowSchema.array().default([]),
+  rowsTotal: z.number().default(0),
+  rowsFilter: z.string().default("all"),
+});
+export type ImportBatchDetail = z.infer<typeof importBatchDetailSchema>;
 
 export const pilotAnalyticsSchema = z.object({
   confirmationRate: z.string(),
