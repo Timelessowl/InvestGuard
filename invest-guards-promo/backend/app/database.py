@@ -310,6 +310,9 @@ class LandLotRecord(Base):
     organizer_inn: Mapped[str | None] = mapped_column(Text)
     published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     bid_end_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    region_code: Mapped[str | None] = mapped_column(Text)
+    auction_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    auction_end_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     status: Mapped[str] = mapped_column(Text, server_default=text("'published'"))
     status_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     status_note: Mapped[str | None] = mapped_column(Text)
@@ -330,6 +333,17 @@ class LandLotEventRecord(Base):
     event_id: Mapped[int] = mapped_column(BigInteger, ForeignKey('source_events.id'), primary_key=True)
     lot_id: Mapped[int] = mapped_column(BigInteger, ForeignKey('land_lots.id'))
     stage: Mapped[str] = mapped_column(Text)
+
+
+class LandLotExclusionRecord(Base):
+    """Lot of a read notice that is not loaded (another property category or region)."""
+    __tablename__ = 'land_lot_exclusions'
+    source_id: Mapped[str] = mapped_column(Text, primary_key=True)
+    notice_number: Mapped[str] = mapped_column(Text, primary_key=True)
+    lot_number: Mapped[int] = mapped_column(Integer, primary_key=True)
+    category: Mapped[str | None] = mapped_column(Text)
+    reason: Mapped[str] = mapped_column(Text)
+    seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=text('now()'))
 
 
 class MetadataRecord(Base):

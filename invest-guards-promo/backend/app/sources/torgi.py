@@ -10,20 +10,23 @@ Checked against the open data register and live files (08.12.2026):
   rightHolderCode, href}]}: subjectEstateCode is the region of the property (contracts have none), href is the structured
   document in the same open data section;
 - documents carry contact persons, phones and e-mails of organizers and full names of participants: nothing of it is kept,
-  winners and counterparties only when they are legal entities with an INN;
+  winners, participants and counterparties only when they are legal entities with an INN;
 - the site's own JSON (/new/api/public/…) is the interface's undocumented API and is not used.
 """
 import copy
 import logging
 import os
 import re
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
+
+from sqlalchemy.orm import Session
 
 from .. import land
 from ..focus import valid_inn
 from ..vacancies.model import scrub_contacts
 from . import base, register
-from .base import Batch, EventItem, SourceAdapter, SourceDataError
+from .base import Batch, EventItem, SourceAdapter, SourceDataError, SourceError, SourceRateLimited
 
 log = logging.getLogger(__name__)
 DEFAULT_BASE = 'https://torgi.gov.ru/new/opendata'
@@ -41,15 +44,15 @@ LOT_STATUSES = {'PUBLISHED': 'Опубликован', 'APPLICATIONS_SUBMISSION'
                 'SUSPENDED': 'Приостановлен'}
 CANCELLED = {'CANCELED', 'CANCELLED'}
 # Lot fields compared between notice versions: a difference makes a land_lot_changed event.
-CHANGES = (('start_price', 'начальная цена'), ('area_m2', 'площадь'), ('bid_end_at', 'приём заявок до'), ('vri_text', 'вид использования'),
-           ('cadastral_number', 'кадастровый номер'), ('deal_type', 'вид договора'), ('lease_years', 'срок договора'))
+CHANGES = (('start_price', 'начальная цена'), ('area_m2', 'площадь'), ('bid_end_at', 'приём заявок до'), ('auction_at', 'дата торгов'),
+           ('vri_text', 'вид использования'), ('cadastral_number', 'кадастровый номер'), ('deal_type', 'вид договора'),
+           ('lease_years', 'срок договора'))
 ADDITIONAL = re.compile(r'contractType|contractYears|contractMonths|intendedUse|PurposeProviding|forCitizens|forSmallBusiness|priceMinFor',
                         re.I)
 clock = lambda: datetime.now(timezone.utc)  # noqa: E731 - tests replace it
 
 
-def stamp(moment):
-    return moment.astimezone(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+stamp = land.stamp
 
 
 def moment(value):
@@ -170,10 +173,11 @@ class TorgiAdapter(SourceAdapter):
         self.start_days = max(1, env_number('TORGI_START_DAYS', 7))
         self.timeout = max(5.0, env_number('TORGI_TIMEOUT_SECONDS', 60, float))
         self.config = land.load_config()
-        self.db = None
+        self.engine = None
         self.requests = 0
         self.exhausted = False  # the request cap of the run is reached: the rest waits for the next run
         self.seen = {}  # (notice, lot) -> lot parsed in this run, newer than the stored one
+        self.excluded = set()  # (notice, lot) of read notices that are not loaded
         self.organizers = set()
 
     # ------------------------------------------------------------ configuration and check
@@ -186,13 +190,38 @@ class TorgiAdapter(SourceAdapter):
         return 'Требуется настройка: TORGI_BASE_URL должен быть http(s)-адресом раздела открытых данных, TORGI_REGION_CODE — код субъекта (66).'
 
     def attach(self, db):
-        self.db = db
+        # Stored lots are read through short sessions of the adapter's own: a read in the runner's session would keep
+        # it idle in transaction, with locks on land_lots, through the minute-long pauses until the batch is committed.
+        self.engine = db.get_bind()
 
-    def get(self, url, **kwargs):
-        if self.requests:
-            base.pause(self.delay)
-        self.requests += 1
-        return self.request_json(url, timeout=kwargs.pop('timeout', self.timeout), **kwargs)
+    @contextmanager
+    def store(self):
+        with Session(self.engine) as db:
+            yield db
+
+    def get(self, url, attempts=None, timeout=None):
+        """GET with the pause robots.txt asks for before every request, retries included: a retry waits the pause
+        doubled (60 and 120 s by default), or Retry-After when the server asks for longer."""
+        attempts = max(1, attempts or base.env_int('SOURCE_RETRY_ATTEMPTS', 3))
+        max_wait = base.env_int('SOURCE_MAX_RETRY_AFTER', 300)
+        error = None
+        for attempt in range(attempts):
+            if attempt:
+                wait = max(self.delay, self.retry_delay) * 2 ** (attempt - 1)
+                if isinstance(error, SourceRateLimited) and error.retry_after:
+                    wait = max(wait, error.retry_after)
+                self.retries += 1
+                base.pause(wait)
+            elif self.requests:
+                base.pause(self.delay)
+            self.requests += 1
+            try:
+                return self.request_json(url, attempts=1, timeout=timeout or self.timeout)
+            except SourceError as failure:
+                error = failure
+                too_long = isinstance(failure, SourceRateLimited) and (failure.retry_after or 0) > max_wait
+                if not failure.retryable or too_long or attempt == attempts - 1:
+                    raise
 
     def check(self):
         if self.availability() != 'ready':
@@ -213,8 +242,9 @@ class TorgiAdapter(SourceAdapter):
         ends normally and the next scheduled run goes on: a backlog after the first start or a busy day is not an error."""
         state = copy.deepcopy(cursor or {})
         floor = clock().astimezone(MSK).replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=self.start_days)
-        if self.db is not None:
-            self.organizers |= land.organizer_codes(self.db, self.source['id'])
+        if self.engine is not None:
+            with self.store() as db:
+                self.organizers |= land.organizer_codes(db, self.source['id'])
         for name, identifier in DATASETS:
             position = state.setdefault(name, {'since': stamp(floor)})
             for start, end, url in self.files(identifier, moment(position['since'])):
@@ -318,14 +348,46 @@ class TorgiAdapter(SourceAdapter):
 
     def known(self, notice, lot_number):
         found = self.seen.get((notice, lot_number))
-        if found is None and self.db is not None:
-            found = land.lot_state(self.db, self.source['id'], notice, lot_number)
+        if found is None and self.engine is not None:
+            with self.store() as db:
+                found = land.lot_state(db, self.source['id'], notice, lot_number)
         return found
 
     def notice_lots(self, notice):
-        found = {lot['lot_number']: lot for lot in (land.notice_lots(self.db, self.source['id'], notice) if self.db is not None else [])}
+        stored = []
+        if self.engine is not None:
+            with self.store() as db:
+                stored = land.notice_lots(db, self.source['id'], notice)
+        found = {lot['lot_number']: lot for lot in stored}
         found.update({number: lot for (key, number), lot in self.seen.items() if key == notice})
         return [found[number] for number in sorted(found)]
+
+    def not_loaded(self, notice, lot_number):
+        """True for a lot its notice showed to be of property that is not loaded (garages, flats) or of another region:
+        its protocol or contract must not bring it back by a guess from the name."""
+        if (notice, lot_number) in self.excluded:
+            return True
+        if self.engine is None:
+            return False
+        with self.store() as db:
+            return land.excluded(db, self.source['id'], notice, lot_number)
+
+    def remember_excluded(self, notice, items):
+        rows = {}
+        for item in items:
+            try:
+                number = int(str(item['lotNumber']).strip())
+            except (KeyError, TypeError, ValueError):
+                continue
+            info = item.get('biddingObjectInfo') or {}
+            region = str((info.get('subjectRF') or {}).get('code') or self.region)
+            category = (info.get('category') or {}).get('code')
+            rows[number] = (notice, number, str(category)[:50] if category else None, 'region' if region != self.region else 'category')
+        self.excluded |= {(notice, number) for number in rows}
+        if rows and self.engine is not None:
+            with self.store() as db:
+                land.exclude(db, self.source['id'], list(rows.values()))
+                db.commit()
 
     def notice_events(self, doc, entry):
         _, notice = structured(doc, 'notice')
@@ -335,11 +397,11 @@ class TorgiAdapter(SourceAdapter):
         organizer = organization(notice.get('bidderOrg'))
         if organizer.get('code'):
             self.organizers.add(organizer['code'])
-        events, rejected = [], 0
+        events, dropped = [], []
         for item in notice.get('lots') or []:
             lot = self.parse_lot(notice, common, item, organizer, number, version, entry)
             if lot is None:
-                rejected += 1
+                dropped.append(item)
                 continue
             previous = self.known(number, lot['lot_number'])
             if previous and (previous.get('notice_version') or 0) > version:
@@ -356,7 +418,8 @@ class TorgiAdapter(SourceAdapter):
                     events.append(self.changed_event(lot, changes, notice.get('changeInfo'), version))
             if str(item.get('lotStatus') or '').upper() in CANCELLED:
                 events.append(self.cancelled_event(lot, 'Лот отменён в новой редакции извещения', common.get('publishDate')))
-        return events, rejected
+        self.remember_excluded(number, dropped)
+        return events, len(dropped)
 
     def parse_lot(self, notice, common, item, organizer, number, version, entry):
         """Lot of a notice with what InvestGuard keeps of it; None when it is not land or real estate of the region."""
@@ -414,6 +477,7 @@ class TorgiAdapter(SourceAdapter):
             'organizer_inn': organizer.get('INN'), 'published_at': stamp(first_published(common, conditions, version)),
             'version_at': stamp(utc(common.get('publishDate')) or clock()),
             'bid_end_at': stamp(utc(conditions['biddEndTime'])) if utc(conditions.get('biddEndTime')) else None,
+            'auction_at': stamp(utc(conditions['startDate'])) if utc(conditions.get('startDate')) else None, 'region_code': region,
             'url': common.get('href') if str(common.get('href') or '').startswith('https://torgi.gov.ru/') else None,
             'lot_status': str(item.get('lotStatus') or '') or None}
         lot['raw'] = {
@@ -451,11 +515,15 @@ class TorgiAdapter(SourceAdapter):
             found.append({'name': 'lease_years', 'title': 'Срок договора', 'value': float(lot['lease_years']), 'unit': 'лет'})
         if lot.get('bid_end_at'):
             found.append({'name': 'bid_end', 'title': 'Приём заявок до', 'value': land.local_day(lot['bid_end_at']).isoformat()})
+        if lot.get('auction_at'):
+            found.append({'name': 'auction', 'title': 'Дата торгов', 'value': land.local_day(lot['auction_at']).isoformat()})
         return tuple(found)
 
     def details(self, lot, stage, status, status_at, note=None, outcome=None):
+        # Publication and change carry the whole notice version (an empty field clears the stored one); other stages
+        # only what is known, so a lot of this run and the same lot read back from land_lots give equal details.
         return {'stage': stage, 'source_id': self.source['id'], 'notice_number': lot['notice_number'], 'lot_number': lot['lot_number'],
-                'lot': {name: lot.get(name) for name in land.LOT_FIELDS if name in lot}, 'status': status,
+                'lot': land.lot_json(lot, keep_empty=stage in ('published', 'changed')), 'status': status,
                 'status_at': stamp(utc(status_at)) if utc(status_at) else None, 'status_note': note, 'outcome': outcome}
 
     def item(self, lot, key, event_type, title, day, status, details, **extra):
@@ -483,11 +551,12 @@ class TorgiAdapter(SourceAdapter):
                          value=lot.get('start_price'), value_unit=lot.get('price_unit') if lot.get('start_price') is not None else None,
                          metrics=self.metrics(lot), raw=raw)
 
-    def cancelled_event(self, lot, reason, day, annulled=False):
+    def cancelled_event(self, lot, reason, day, annulled=False, status_at=None):
+        """day is the date of the decision, status_at the publication moment that orders it among the lot's stages."""
         what = 'Результаты торгов аннулированы' if annulled else 'Торги отменены'
         raw = {'noticeNumber': lot['notice_number'], 'lotNumber': lot['lot_number'], 'reason': reason, 'annulled': annulled}
         return self.item(lot, 'cancelled', 'land_lot_cancelled', f'{what}. {lot["title"]}', day, f'{what}: {reason}'[:200],
-                         self.details(lot, 'cancelled', 'cancelled', day, reason), metrics=self.metrics(lot), raw=raw)
+                         self.details(lot, 'cancelled', 'cancelled', status_at or day, reason), metrics=self.metrics(lot), raw=raw)
 
     # ------------------------------------------------------------ cancellations, results, contracts
 
@@ -497,27 +566,45 @@ class TorgiAdapter(SourceAdapter):
         number = re.sub(r'\s', '', str(common.get('noticeNumber') or entry.get('regNum') or ''))
         reason = name_of(body.get('cancelReason') or body.get('annulmentReason') or body.get('annulmentReasons')) or 'причина не указана'
         listed = {int(str(lot.get('lotNumber'))) for lot in body.get('lots') or [] if isinstance(lot, dict) and lot.get('lotNumber')}
-        day = body.get('decisionDate') or common.get('publishDate') or entry.get('publishDate')
+        published = common.get('publishDate') or entry.get('publishDate')
+        day = body.get('decisionDate') or published
         lots = [lot for lot in self.notice_lots(number) if not listed or lot['lot_number'] in listed]
         if not lots:
             return [], 1  # a notice of other property or published before the first export
-        return [self.cancelled_event(lot, text_of(reason, 300), day, kind == 'noticeAnnulment') for lot in lots], 0
+        # The decision date has no time: the lot status follows the publication moment, or a cancellation published
+        # on the day of the notice or of the protocol would sort before them and leave the lot open.
+        return [self.cancelled_event(lot, text_of(reason, 300), day, kind == 'noticeAnnulment', published) for lot in lots], 0
 
     def guess_lot(self, number, lot_number, name, category=None, bidding=None):
-        """A lot never seen published (the notice is older than the first export): what its name tells, or None."""
-        property_type = self.config.property_type(category) or ('land' if bidding in ('ZK', 'ZKPT') else None) \
-            or land.property_from_text(name)
+        """A lot never seen published (the notice is older than the first export): what its name tells, or None. A stated
+        property category decides alone: a category that is not loaded (garages, flats) is not guessed back from the name."""
+        if category not in (None, ''):
+            property_type = self.config.property_type(category)
+        else:
+            property_type = ('land' if bidding in ('ZK', 'ZKPT') else None) or land.property_from_text(name)
         if property_type is None:
             return None
         return {'notice_number': number, 'lot_number': lot_number, 'title': text_of(name, 1000) or f'Лот {lot_number} извещения {number}',
                 'property_type': property_type, 'deal_type': land.deal_type(bidding, None, (name,), self.config),
                 'land_use_class': land.classify(None, (), (), (name,), False, self.config), 'bidding_type_code': bidding,
-                'municipality': land.municipality_from(name), 'cadastral_number': land.cadastral_in(name), 'area_m2': land.area_in(name),
+                'region_code': self.region, 'municipality': land.municipality_from(name), 'cadastral_number': land.cadastral_in(name),
+                'area_m2': land.area_in(name),
                 'url': f'https://torgi.gov.ru/new/public/notices/view/{number}' if re.fullmatch(r'\d{10,30}', number) else None}
 
-    def outcome_event(self, lot, key, stage, kind, name, inn, price, day, extra_raw, contract=None, status_at=None):
+    def lot_of(self, number, lot_number, name, category=None, bidding=None):
+        """Lot of a protocol or contract: the stored or parsed one, else a guess unless its notice excluded the lot."""
+        found = self.known(number, lot_number)
+        if found is None and not self.not_loaded(number, lot_number):
+            found = self.guess_lot(number, lot_number, name, category, bidding)
+        return found
+
+    def unclassified(self, lot):
+        return lot.get('land_use_class') in (None, land.UNKNOWN)
+
+    def outcome_event(self, lot, key, stage, kind, name, inn, price, day, extra_raw, contract=None, status_at=None, outcome=None):
         """land_lot_awarded / land_contract_signed for a legal entity with an INN on a lot that is not residential, else a
-        land_lot_result context event that names nobody but a legal entity."""
+        land_lot_result context event that names nobody but a legal entity. A lot of unknown use is linked too, with a
+        note to check it: it may be residential."""
         residential = not self.config.scored(lot.get('land_use_class'))
         legal = kind == 'legal'
         signal = legal and not residential
@@ -535,17 +622,31 @@ class TorgiAdapter(SourceAdapter):
             note = 'нет допущенных участников или победитель не определён'
         elif residential:
             note = f'{name} (жилая застройка: в инвестиционных сигналах не учитывается)'
+        elif self.unclassified(lot):
+            note = f'{name} (назначение лота не определено: проверьте, не жилая ли застройка)'
         else:
             note = name
         status = 'contract' if stage == 'contract' else 'awarded' if kind != 'none' else 'finished'
         outcome = {'winner_kind': kind, 'winner_name': name if legal else None, 'winner_inn': inn if legal else None,
-                   'final_price': str(price) if price is not None and stage != 'contract' else None, **(contract or {})}
+                   'final_price': str(price) if price is not None and stage != 'contract' else None, **(contract or {}), **(outcome or {})}
         raw = {'noticeNumber': lot['notice_number'], 'lotNumber': lot['lot_number'], 'winnerKind': kind,
                **({'winnerName': name, 'winnerInn': inn} if legal else {}), **extra_raw}
         return self.item(lot, key, event_type, f'{done}: {note}. {lot["title"]}', day, f'{done}: {note}'[:200],
                          self.details(lot, stage, status, status_at or day, note, outcome), company_name=name if legal else None,
                          inn=inn if legal else None, value=price, value_unit=(lot.get('price_unit') or '₽') if price is not None else None,
                          metrics=self.metrics(lot), raw=raw)
+
+    def participation_event(self, lot, name, inn, place, price, day, has_winner, extra_raw):
+        """land_lot_participation: a legal entity with an INN took part in the auction and did not win. Context: it names
+        the company for the analyst and the important organisations page, the card is not linked (see README)."""
+        residential = not self.config.scored(lot.get('land_use_class'))
+        note = f'{name} (жилая застройка)' if residential else name
+        status = 'Участник торгов, победил другой участник' if has_winner else 'Участник торгов, победитель не определён'
+        raw = {'noticeNumber': lot['notice_number'], 'lotNumber': lot['lot_number'], 'participantName': name, 'participantInn': inn,
+               'place': place, 'participantPrice': str(price) if price is not None else None, **extra_raw}
+        return self.item(lot, f'participation:{inn}', 'land_lot_participation', f'Участие в торгах: {note}. {lot["title"]}', day,
+                         status, self.details(lot, 'participation', None, None, note), company_name=name, inn=inn, value=price,
+                         value_unit=(lot.get('price_unit') or '₽') if price is not None else None, metrics=self.metrics(lot), raw=raw)
 
     def protocol_events(self, doc, entry):
         kind, body = structured(doc, 'protocolResults', 'protocolResultsSA')
@@ -554,8 +655,7 @@ class TorgiAdapter(SourceAdapter):
         number = re.sub(r'\s', '', str(common['noticeNumber']))
         lot_info = body.get('lot') or {}
         lot_number = int(str(lot_info['lotNumber']).strip())
-        lot = self.known(number, lot_number) or self.guess_lot(number, lot_number, lot_info.get('lotName') or common.get('procedureName'),
-                                                               bidding=entry.get('biddTypeCode'))
+        lot = self.lot_of(number, lot_number, lot_info.get('lotName') or common.get('procedureName'), bidding=entry.get('biddTypeCode'))
         if lot is None:
             return [], 1
         admissions = [a for a in body.get('participantAdmissions') or [] if isinstance(a, dict)]
@@ -571,12 +671,31 @@ class TorgiAdapter(SourceAdapter):
         else:
             price = None
         kind_of, name, inn = party(winner) if winner is not None else ('none', None, None)
+        ended = utc(body.get('actionEndDate')) or utc(body.get('actionDate'))
         extra = {'protocolNumber': common.get('protocolNumber'), 'protocolType': body.get('protocolType'), 'documentType': kind,
-                 'publishDate': common.get('publishDate'), 'applications': base_info.get('applicationsNumber'), 'admitted': len(admitted),
-                 'participants': len(admissions), 'soleParticipant': sole, 'decision': text_of(base_info.get('commissionDecision'), 300),
+                 'publishDate': common.get('publishDate'), 'actionDate': body.get('actionDate'), 'actionEndDate': body.get('actionEndDate'),
+                 'applications': base_info.get('applicationsNumber'), 'admitted': len(admitted), 'participants': len(admissions),
+                 'soleParticipant': sole, 'decision': text_of(base_info.get('commissionDecision'), 300),
                  'finalPrice': str(price) if price is not None else None, 'openData': entry.get('href')}
         day = common.get('publishDate') or entry.get('publishDate')
-        return [self.outcome_event(lot, 'result', 'result', kind_of, name, inn, price, day, extra)], 0
+        events = [self.outcome_event(lot, 'result', 'result', kind_of, name, inn, price, day, extra,
+                                     outcome={'auction_end_at': stamp(ended) if ended else None})]
+        # Other admitted participants: only legal entities with an INN are named, persons and entrepreneurs only counted.
+        places = {str(r.get('orderNumber')): r for r in results}
+        named = {inn} if inn else set()
+        for admission in admitted:
+            if admission is winner:
+                continue
+            party_kind, party_name, party_inn = party(admission)
+            if party_kind != 'legal' or party_inn in named:
+                continue
+            named.add(party_inn)
+            result = places.get(str(admission.get('orderNumber'))) or {}
+            events.append(self.participation_event(
+                lot, party_name, party_inn, text_of(result.get('place'), 50), land.number(result.get('participantPrice')), day,
+                kind_of != 'none', {'protocolNumber': common.get('protocolNumber'), 'publishDate': common.get('publishDate'),
+                                    'openData': entry.get('href')}))
+        return events, 0
 
     def contract_events(self, doc, entry):
         _, body = structured(doc, 'contract')
@@ -591,8 +710,7 @@ class TorgiAdapter(SourceAdapter):
             return [], 1
         lot_number = int(str(reasons['lotNumber']).strip())
         category = (subject.get('category') or {}).get('code')
-        lot = self.known(number, lot_number) or self.guess_lot(number, lot_number, subject.get('lotName'), category,
-                                                               (reasons.get('biddType') or {}).get('code'))
+        lot = self.lot_of(number, lot_number, subject.get('lotName'), category, (reasons.get('biddType') or {}).get('code'))
         if lot is None:
             return [], 1
         lot = dict(lot)

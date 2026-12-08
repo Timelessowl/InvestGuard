@@ -1,18 +1,21 @@
 """ГИС Торги through MockTransport: open data register, daily files, region filter, lots and their classification,
-versions, results without a legal winner, cancellations, contracts, request cap, errors, API and linking.
+versions, results without a legal winner, participants, cancellations, contracts, lots excluded by their notice, replays,
+request cap, pauses and retries, errors, API and linking.
 Everything here is synthetic: organisations, INNs with region code 00, addresses and contacts (present only to prove
 that they are dropped)."""
 import copy
 import json
+import re
 from datetime import datetime, timezone
+from pathlib import Path
 
 import httpx
 import pytest
-from sqlalchemy import select, text
+from sqlalchemy import create_engine, select, text
 
-from app import land
-from app.database import EventRecord, EventVersionRecord, LandLotRecord, SyncStateRecord
-from app.linking import link_pending_events
+from app import events as event_store, land
+from app.database import EventRecord, EventVersionRecord, LandLotExclusionRecord, LandLotRecord, SyncStateRecord
+from app.linking import known_place, link_pending_events
 from app.sources import base, torgi
 from app.sources.runner import sync_source
 from conftest import api_client
@@ -26,6 +29,7 @@ ORG_INN = make_inn('000000901')
 PLANT_INN = make_inn('000000101')
 DEVELOPER_INN = make_inn('000000202')
 N1, N2, N3, N4 = '21000000010000000001', '21000000010000000002', '21000000010000000003', '21000000010000000004'
+N5 = '21000000010000000005'  # a notice older than the first export: never read
 CONTACTS = {'contPerson': 'Контактова Анна Петровна', 'tel': '+7(000)000-00-00', 'email': 'organizer@example.org'}
 SETS = {'notice': '7710568760-notice', 'protocol': '7710568760-protocol', 'contract': '7710568760-contract'}
 
@@ -70,7 +74,7 @@ def premises_lot():
 
 
 def notice(number, lots, version=1, published='2026-12-05T05:00:00.000Z', bidd=('ZK', 'Аренда и продажа земельных участков'),
-           end='2027-01-20T10:00:00.000Z', change=None):
+           end='2027-01-20T10:00:00.000Z', change=None, auction=None):
     body = {'schemeVersion': '5.3', 'id': f'{number}-{version}', 'version': version,
             'commonInfo': {'noticeNumber': number, 'biddType': {'code': bidd[0], 'name': bidd[1]},
                            'biddForm': {'code': 'EA', 'name': 'Электронный аукцион'}, 'publishDate': published,
@@ -80,13 +84,16 @@ def notice(number, lots, version=1, published='2026-12-05T05:00:00.000Z', bidd=(
             'rightHolderInfo': {'biddOrgRightHolder': True},
             'lots': lots, 'biddConditions': {'biddStartTime': '2026-12-05T04:00:00.000Z', 'biddEndTime': end},
             'timeZone': {'code': 'TM193', 'name': 'МСК+2'}}
+    if auction:
+        body['biddConditions']['startDate'] = auction
     if change:
         body['changeInfo'] = {'changeReasonRef': {'code': 'decision_organizer', 'name': 'По решению организатора торгов'},
                               'changeReasonText': change}
     return doc('notice', body)
 
 
-def protocol(number, lot_number, winner=None, others=(), price='1900000.00', published='2026-12-07T06:00:00.000Z', name='Участок'):
+def protocol(number, lot_number, winner=None, others=(), price='1900000.00', published='2026-12-07T06:00:00.000Z', name='Участок',
+             ended=None):
     admissions, results = [], []
     for order, participant in enumerate([winner, *others] if winner else list(others), start=1):
         admissions.append({'orderNumber': str(order), 'admissionStatus': 'ADMITTED', **participant})
@@ -100,10 +107,11 @@ def protocol(number, lot_number, winner=None, others=(), price='1900000.00', pub
                          'commissionMembers': [{'FIO': {'lastName': 'Членова Мария Ивановна'}, 'position': 'член комиссии'}],
                          'commissionDecision': 'Определен победитель'},
         'lot': {'lotNumber': lot_number, 'lotName': name, 'priceMin': '1250000.00'}, 'participantAdmissions': admissions,
-        'actionDate': '2026-12-06T06:00:00.000Z', 'actionResults': results})
+        'actionDate': '2026-12-06T06:00:00.000Z', 'actionResults': results, **({'actionEndDate': ended} if ended else {})})
 
 
 LEGAL = {'orgType': 'LEGAL_ENTITY', 'INN': PLANT_INN, 'KPP': '000001001', 'fullName': 'ООО «Тестовый завод»', 'address': 'г. Тестовск'}
+DEVELOPER = dict(LEGAL, INN=DEVELOPER_INN, fullName='ООО «Тестовый девелопер»')
 PERSON = {'orgType': 'INDIVIDUAL_PERSON', 'INN': '000000000099', 'FIO': {'lastName': 'Тестов', 'firstName': 'Пётр', 'middleName': 'Иванович'},
           'address': 'г. Тестовск, кв. 1'}
 TRADER = {'orgType': 'INDIVIDUAL_ENTREPRENEUR', 'INN': '000000000088', 'fullName': 'ИП Тестов Пётр Иванович', 'address': 'г. Тестовск'}
@@ -154,7 +162,8 @@ class FakeTorgi:
         url = str(request.url)
         self.requests.append(url)
         if url in self.fail:
-            return httpx.Response(self.fail[url], json={'status': self.fail[url]})
+            code, headers = self.fail[url] if isinstance(self.fail[url], tuple) else (self.fail[url], {})
+            return httpx.Response(code, json={'status': code}, headers=headers)
         if url == f'{BASE}/list.json':
             return httpx.Response(200, json={'meta': [{'identifier': i, 'title': i, 'link': f'{BASE}/{i}/meta.json'} for i in SETS.values()]})
         for name, identifier in SETS.items():
@@ -343,8 +352,8 @@ def test_results_without_a_legal_winner_link_nobody(database_url, pauses, clock)
                                                                                                fullName='ООО «Тестовый девелопер»'))),
                  fake.entry('protocol', 'protocolResults', f'{N2}00101', protocol(N2, 1, None)),
                  fake.entry('protocol', 'protocolResults', f'{N4}00101', protocol(N4, 1, LEGAL, name='Автомобиль легковой'), bidd='178FZ'),
-                 fake.entry('protocol', 'protocolResults', f'{N3}00101', protocol(
-                     N3, 1, TRADER, name='Земельный участок 66:41:0000000:555, г. Екатеринбург')))
+                 fake.entry('protocol', 'protocolResults', f'{N5}00101', protocol(
+                     N5, 1, TRADER, name='Земельный участок 66:41:0000000:555, г. Екатеринбург')))
     with api_client(make_api(database_url, fake)) as api:
         result = run(api)
         assert result['status'] == 'ok' and result['rejected'] == 2, 'the car of the first day and the car of an unknown notice'
@@ -359,20 +368,23 @@ def test_results_without_a_legal_winner_link_nobody(database_url, pauses, clock)
         assert 'жилая застройка' in houses.status
         empty = found[f'{N2}:1:result']
         assert empty.event_type == 'land_lot_result' and empty.status.startswith('Торги не состоялись')
-        guessed = found[f'{N3}:1:result']
+        guessed = found[f'{N5}:1:result']
         assert guessed.event_type == 'land_lot_result' and guessed.municipality == 'Екатеринбург' and guessed.cadastral_number == '66:41:0000000:555'
         assert f'{N4}:1:result' not in found
         stored = lots(api)
         assert (stored[(N1, 1)].status, stored[(N1, 1)].winner_kind, stored[(N1, 1)].winner_inn) == ('awarded', 'person', None)
         assert (stored[(N2, 1)].status, stored[(N2, 1)].winner_kind) == ('finished', 'none')
-        assert (stored[(N3, 1)].property_type, stored[(N3, 1)].winner_kind, stored[(N3, 1)].notice_version) == ('land', 'entrepreneur', None)
+        assert (stored[(N5, 1)].property_type, stored[(N5, 1)].winner_kind, stored[(N5, 1)].notice_version) == ('land', 'entrepreneur', None)
         counts = link_pending_events(api.app.state.sessions)
         assert counts['linked'] == 0 and counts['review'] == 0 and counts['waiting'] == 0, 'results without a legal winner are context'
+        failed = api.get('/api/land-lots?status=finished').json()['items']
+        assert [(i['lotNumber'], i['statusTitle']) for i in failed] == [(1, 'Торги не состоялись')], 'finished means no winner at all'
+        assert api.get('/api/land-lots?status=awarded').json()['total'] == 3, 'a person, an entrepreneur or a developer won'
         # The notice met after its result fills the description but keeps the result status.
-        fake.publish('notice', '20261207', fake.entry('notice', 'notice', N3, notice(N3, [land_lot(
+        fake.publish('notice', '20261207', fake.entry('notice', 'notice', N5, notice(N5, [land_lot(
             1, cadastral='66:41:0000000:555', address='обл. Свердловская, г. Екатеринбург, ул. Тестовая, 5')], bidd=('ZK', 'Земля'))))
         run(api)
-        late = lots(api)[(N3, 1)]
+        late = lots(api)[(N5, 1)]
         assert (late.status, late.land_use_class, late.notice_version, late.area_m2) == ('awarded', 'industrial', 1, 42000)
 
 
@@ -489,7 +501,16 @@ def test_land_use_classes(code, primary, zones, secondary, expected):
 
 def test_classification_helpers():
     assert land.classify(None, (), (), (), citizens=True) == 'residential'
-    assert land.municipality_from('обл. Свердловская, м.р-н Камышловский, с.п. Обуховское, д. Борисова, ул. Заречная, з/у 9а') == 'Камышлов'
+    # A municipal district is not the town of the same stem: it is kept as written and goes to manual review.
+    district = land.municipality_from('обл. Свердловская, м.р-н Камышловский, с.п. Обуховское, д. Борисова, ул. Заречная, з/у 9а')
+    assert district == 'м.р-н Камышловский'
+    assert event_store.municipality_of(district) == district and not known_place(district) and not land.known_municipality(district)
+    assert land.municipality_from('обл. Свердловская, г.о. Камышловский, г. Камышлов, ул. Тестовая, д. 1') == 'Камышлов'
+    assert land.municipality_from('обл. Свердловская, г.о. Сысертский, с. Тестовое, ул. Тестовая') == 'Сысерть', 'a городской округ of its centre'
+    assert land.municipality_from('обл. Свердловская, м.о. Алапаевское, п. Тестовый') == 'м.о. Алапаевское'
+    assert land.municipality_from('обл. Свердловская, г.о. Красноуфимский, с. Тестовое') == 'г.о. Красноуфимский'
+    assert land.municipality_from('обл. Свердловская, Белоярский район, п. Тестовый') == 'Белоярский'
+    assert event_store.municipality_of('Камышловский район') == 'Камышловский район' and event_store.municipality_of('г. Камышлов') == 'Камышлов'
     assert land.municipality_from('обл. Свердловская г. Екатеринбург, ул. Культуры, д. 2') == 'Екатеринбург'
     assert land.municipality_from('обл. Свердловская, м.р-н Нижнесергинский, г.п. Михайловское, с. Аракаево') == 'Михайловск'
     assert land.municipality_from('Свердловская область, Тестовский муниципальный район, с. Тестовое') == 'Тестовский муниципальный район'
@@ -499,6 +520,11 @@ def test_classification_helpers():
     assert land.deal_type('ZK', 'Договор купли-продажи') == 'sale' and land.deal_type('67FAS') == 'lease' and land.deal_type('X') == 'other'
     assert land.cadastral_in('участок 74:01:0000000:1 и 66:41:0000000:7') == '66:41:0000000:7'
     assert land.property_from_text('Нежилое помещение площадью 48 кв.м') == 'premises' and land.property_from_text('Автомобиль') is None
+    for name in ('Нежилое помещение (гаражный бокс) площадью 18 кв. м', 'Машино-место № 5', 'Квартира в жилом здании',
+                 'Жилое помещение в жилом здании', 'Комната в общежитии'):
+        assert land.property_from_text(name) is None, name
+    assert land.property_from_text('Нежилое помещение в жилом доме') == 'premises'
+    assert land.property_from_text('Земельный участок для размещения гаражей') == 'land'
     assert torgi.party(PERSON) == ('person', None, None) and torgi.party(TRADER) == ('entrepreneur', None, None)
     assert torgi.party(LEGAL) == ('legal', 'ООО «Тестовый завод»', PLANT_INN)
     assert torgi.party(dict(LEGAL, INN='0000000001')) == ('unknown', None, None), 'a broken INN names nobody'
@@ -520,3 +546,194 @@ def test_config_is_validated(tmp_path, monkeypatch):
     path.write_text(json.dumps(broken, ensure_ascii=False))
     with pytest.raises(ValueError, match='biddingDeals'):
         land.load_config(path)
+
+
+N6 = '21000000010000000006'  # another notice never read
+
+
+def test_lots_rejected_by_their_notice_do_not_come_back(database_url, pauses, clock):
+    """A garage lot of a read notice is rejected; its protocol in a later run and a contract naming an excluded category
+    are rejected too instead of being guessed back as premises or a building by their names."""
+    fake = FakeTorgi()
+    # Named like premises: only the remembered exclusion keeps its protocol out.
+    garage = land_lot(1, category=('10', 'Гаражи и машиноместа'), vri=None, cadastral=None, name='Нежилое помещение № 12 площадью 18 кв. м')
+    fake.publish('notice', '20261205', fake.entry('notice', 'notice', N2, notice(N2, [garage, premises_lot() | {'lotNumber': 2}],
+                                                                               bidd=('178FZ', 'Приватизация')), bidd='178FZ'))
+    with api_client(make_api(database_url, fake)) as api:
+        first = run(api)
+        assert (first['inserted'], first['rejected']) == (1, 1)
+        with api.app.state.sessions() as db:
+            excluded = [(r.notice_number, r.lot_number, r.category, r.reason) for r in db.scalars(select(LandLotExclusionRecord))]
+        assert excluded == [(N2, 1, '10', 'category')]
+        fake.publish('protocol', '20261207', fake.entry('protocol', 'protocolResults', f'{N2}00101', protocol(
+            N2, 1, LEGAL, name='Нежилое помещение № 12 площадью 18 кв. м'), bidd='178FZ'))
+        excluded_contract = contract(N6, 1, LEGAL)
+        excluded_contract['exportObject']['structuredObject']['contract']['contractSubject'].update(
+            lotName='Нежилое помещение в жилом здании', category={'code': '10', 'name': 'Гаражи и машиноместа'})
+        fake.publish('contract', '20261207', fake.entry('contract', 'contract', 'c-g', excluded_contract))
+        second = run(api)
+        assert second['status'] == 'ok' and (second['inserted'], second['rejected']) == (0, 2), second
+        found = events(api)
+        assert f'{N2}:1:result' not in found and f'{N6}:1:contract' not in found
+        assert set(lots(api)) == {(N2, 2)}
+
+
+def test_replay_of_results_read_in_later_runs_changes_nothing(database_url, pauses, clock):
+    """Protocols, a contract and a cancellation read in a later run than their notices (lots from land_lots), then the
+    whole export again in one run (lots parsed in that run): nothing is updated, no versions, linking decisions stay."""
+    fake = FakeTorgi()
+    first_day(fake)
+    with api_client(make_api(database_url, fake)) as api:
+        run(api)
+        fake.publish('protocol', '20261207',
+                     fake.entry('protocol', 'protocolResults', f'{N1}00101', protocol(N1, 1, LEGAL, [DEVELOPER], ended='2026-12-06T07:00:00.000Z')),
+                     fake.entry('protocol', 'protocolResults', f'{N5}00101', protocol(N5, 1, LEGAL, name='Земельный участок 66:41:0000000:555')))
+        fake.publish('contract', '20261207', fake.entry('contract', 'contract', 'c-1', contract(N1, 1, LEGAL)))
+        fake.publish('notice', '20261207', fake.entry('notice', 'noticeCancel', N2, cancel(N2), published='2026-12-07T09:00:00.000Z'))
+        second = run(api)
+        assert second['status'] == 'ok' and second['inserted'] == 5, second
+        with api.app.state.sessions() as db:
+            db.execute(text("UPDATE source_events SET processing_status = 'linked' WHERE source_id = 'torgi'"))
+            db.execute(text("UPDATE source_sync_state SET sync_cursor = NULL WHERE source_id = 'torgi'"))
+            db.commit()
+        replay = run(api)
+        assert (replay['inserted'], replay['updated'], replay['unchanged']) == (0, 0, 8), replay
+        with api.app.state.sessions() as db:
+            assert not list(db.scalars(select(EventVersionRecord)))
+        assert {e.processing_status for e in events(api).values()} == {'linked'}
+
+
+def test_same_day_cancellations_close_the_lot(database_url, pauses, clock):
+    """A decision date has no time: a cancellation published on the day of the notice, or an annulment on the day of
+    the protocol, still closes the lot; the event keeps the decision date."""
+    fake = FakeTorgi()
+    first_day(fake)  # N2 is published on 05.12 at 07:00 UTC
+    same_day = doc('noticeCancel', {'commonInfo': {'noticeNumber': N2, 'publishDate': '2026-12-05T12:00:00.000Z'},
+                                    'cancelReason': {'code': 'CR2', 'name': 'По решению организатора торгов'}, 'decisionDate': '2026-12-05'})
+    fake.publish('notice', '20261205', fake.entry('notice', 'noticeCancel', N2, same_day, published='2026-12-05T12:00:00.000Z'))
+    annul = doc('noticeAnnulment', {'commonInfo': {'noticeNumber': N1, 'publishDate': '2026-12-07T12:00:00.000Z'},
+                                    'annulmentReason': {'code': 'A', 'name': 'Предписание антимонопольного органа'}, 'decisionDate': '2026-12-07',
+                                    'lots': [{'lotNumber': 1}]})
+    fake.publish('notice', '20261207', fake.entry('notice', 'noticeAnnulment', N1, annul, published='2026-12-07T12:00:00.000Z'))
+    fake.publish('protocol', '20261207', fake.entry('protocol', 'protocolResults', f'{N1}00101', protocol(N1, 1, LEGAL),
+                                                    published='2026-12-07T06:00:00.000Z'))
+    with api_client(make_api(database_url, fake)) as api:
+        run(api)
+        found = events(api)
+        assert found[f'{N2}:1:cancelled'].event_date.isoformat() == '2026-12-05'
+        assert found[f'{N1}:1:cancelled'].event_type == 'land_lot_cancelled' and found[f'{N1}:1:result'].event_type == 'land_lot_awarded'
+        stored = lots(api)
+        assert stored[(N2, 1)].status == 'cancelled' and stored[(N2, 1)].status_at == datetime(2026, 12, 5, 12, tzinfo=timezone.utc)
+        assert stored[(N1, 1)].status == 'cancelled', 'the annulment published after the protocol of the same day wins'
+        assert stored[(N1, 2)].status == 'published', 'only the listed lot is annulled'
+
+
+def test_retries_wait_at_least_the_crawl_delay(database_url, pauses, clock):
+    fake = FakeTorgi()
+    first_day(fake)
+    meta = f'{BASE}/7710568760-notice/meta.json'
+    fake.fail[meta] = 503
+    with api_client(make_api(database_url, fake)) as api:
+        failed = run(api)
+        assert failed['status'] == 'error' and failed['retries'] == 2 and len(fake.fetched('meta.json')) == 3
+        assert pauses == [60, 120], 'a retry waits the robots.txt pause, doubled'
+        pauses.clear()
+        fake.fail[meta] = (429, {'Retry-After': '5'})
+        run(api)
+        assert pauses == [60, 120], 'a shorter Retry-After does not shorten the pause'
+        pauses.clear()
+        fake.fail[meta] = (429, {'Retry-After': '200'})
+        run(api)
+        assert pauses == [200, 200]
+
+
+def test_stored_lots_are_read_outside_the_runner_transaction(database_url, clock, monkeypatch):
+    """During the minute-long pauses no session holds locks on land_lots: lots are read through short sessions."""
+    observer = create_engine(database_url)
+    locks = []
+
+    def pause(wait):
+        with observer.connect() as connection:
+            locks.append(connection.execute(text(
+                "SELECT count(*) FROM pg_locks l JOIN pg_class r ON r.oid = l.relation "
+                "WHERE r.relname IN ('land_lots', 'land_lot_exclusions') AND l.pid <> pg_backend_pid()")).scalar())
+    monkeypatch.setattr(base, 'pause', pause)
+    fake = FakeTorgi()
+    first_day(fake)
+    try:
+        with api_client(make_api(database_url, fake)) as api:
+            run(api)
+            fake.publish('protocol', '20261207', fake.entry('protocol', 'protocolResults', f'{N1}00101', protocol(N1, 1, LEGAL)),
+                         fake.entry('protocol', 'protocolResults', f'{N5}00101', protocol(N5, 1, LEGAL, name='Земельный участок')))
+            fake.publish('contract', '20261207', fake.entry('contract', 'contract', 'c-9', contract(N1, 1, LEGAL)))
+            locks.clear()
+            assert run(api)['inserted'] == 3
+    finally:
+        observer.dispose()
+    assert len(locks) >= 5 and set(locks) == {0}, locks
+
+
+def test_legal_participants_and_lots_of_unknown_use(database_url, pauses, clock):
+    """Admitted participants that are legal entities with an INN are named in context events; persons and entrepreneurs
+    only counted. A legal winner of a lot of unknown use is linked, with a note to check the use."""
+    fake = FakeTorgi()
+    first_day(fake)
+    fake.publish('protocol', '20261207',
+                 fake.entry('protocol', 'protocolResults', f'{N1}00101', protocol(N1, 1, LEGAL, [PERSON, DEVELOPER, TRADER])),
+                 fake.entry('protocol', 'protocolResults', f'{N2}00101', protocol(N2, 1, None, [LEGAL, DEVELOPER])),
+                 fake.entry('protocol', 'protocolResults', f'{N6}00101', protocol(
+                     N6, 1, LEGAL, name='Земельный участок с кадастровым номером 66:41:0000000:9, г. Екатеринбург')))
+    with api_client(make_api(database_url, fake)) as api:
+        result = run(api)
+        assert result['status'] == 'ok', result
+        found = events(api)
+        assert {k for k in found if ':participation:' in k} == {f'{N1}:1:participation:{DEVELOPER_INN}', f'{N2}:1:participation:{PLANT_INN}',
+                                                                  f'{N2}:1:participation:{DEVELOPER_INN}'}
+        lost = found[f'{N1}:1:participation:{DEVELOPER_INN}']
+        assert (lost.event_type, lost.inn, lost.company_name) == ('land_lot_participation', DEVELOPER_INN, 'ООО «Тестовый девелопер»')
+        assert lost.status == 'Участник торгов, победил другой участник' and lost.value == 1300000
+        dumped = json.dumps([e.raw for e in found.values()], ensure_ascii=False)
+        assert '000000000099' not in dumped and '000000000088' not in dumped and 'Пётр' not in dumped
+        assert found[f'{N2}:1:participation:{PLANT_INN}'].status == 'Участник торгов, победитель не определён'
+        assert found[f'{N2}:1:result'].event_type == 'land_lot_result'
+        unknown = found[f'{N6}:1:result']
+        assert (unknown.event_type, unknown.inn) == ('land_lot_awarded', PLANT_INN)
+        assert 'назначение лота не определено' in unknown.status and lots(api)[(N6, 1)].land_use_class == 'unknown'
+        set_card(api.app.state.sessions, 'INV-0254', inn=PLANT_INN, city='Екатеринбург')
+        link_pending_events(api.app.state.sessions)
+        statuses = {key: e.processing_status for key, e in events(api).items()}
+        assert statuses[f'{N6}:1:result'] == 'linked' and statuses[f'{N2}:1:participation:{PLANT_INN}'] == 'context'
+        lot = api.get('/api/land-lots?q=' + N1).json()['items'][0]
+        detail = api.get(f'/api/land-lots/{lot["id"]}').json()
+        assert [e['stage'] for e in detail['events']].count('participation') == 1
+
+
+def test_lot_region_and_auction_dates(database_url, pauses, clock):
+    fake = FakeTorgi()
+    fake.publish('notice', '20261205', fake.entry('notice', 'notice', N1, notice(N1, [land_lot(1)], auction='2027-01-21T04:00:00.000Z')))
+    with api_client(make_api(database_url, fake)) as api:
+        run(api)
+        moved = notice(N1, [land_lot(1)], version=2, published='2026-12-06T05:00:00.000Z', auction='2027-01-28T04:00:00.000Z',
+                       change='Перенос даты аукциона')
+        fake.publish('notice', '20261206', fake.entry('notice', 'notice', N1, moved, published='2026-12-06T05:00:00.000Z'))
+        fake.publish('protocol', '20261207', fake.entry('protocol', 'protocolResults', f'{N1}00101', protocol(
+            N1, 1, LEGAL, ended='2027-01-28T06:30:00.000Z')))
+        run(api)
+        found = events(api)
+        assert found[f'{N1}:1:changed:2'].raw['changes'] == [{'field': 'дата торгов', 'from': '21.01.2027', 'to': '28.01.2027'}]
+        assert {m['name']: m['value'] for m in found[f'{N1}:1:published'].metrics}['auction'] == '2027-01-28'
+        lot = api.get('/api/land-lots').json()['items'][0]
+        assert lot['regionCode'] == '66'
+        assert datetime.fromisoformat(lot['auctionAt']) == datetime(2027, 1, 28, 4, tzinfo=timezone.utc)
+        assert datetime.fromisoformat(lot['auctionEndAt']) == datetime(2027, 1, 28, 6, 30, tzinfo=timezone.utc)
+
+
+def test_compose_passes_torgi_settings():
+    """Every ГИС Торги setting of .env.example reaches the backend containers: compose lists their environment explicitly."""
+    root = Path(__file__).resolve().parents[2]
+    if not (root / 'compose.yaml').exists():
+        pytest.skip('compose.yaml is outside the image')
+    names = re.findall(r'^((?:TORGI|LAND_USE)_[A-Z_]+)=', (root / '.env.example').read_text(encoding='utf-8'), re.M)
+    content = (root / 'compose.yaml').read_text(encoding='utf-8')
+    block = content[content.index('x-backend-env:'):content.index('\nx-backend-volumes:')]
+    assert len(names) == 7 and all(re.search(rf'^  {name}: \$\{{{name}:-', block, re.M) for name in names), names

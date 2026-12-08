@@ -42,6 +42,17 @@ def canonical_municipality(name):
     return found or next((name for name in MUNICIPALITIES if re.search(_stem_pattern(name), key)), None)
 
 
+# A name marked as a municipal district or okrug (ФИАС «м.р-н», «м.о.», «г.о.», «район») is another municipality than the
+# town of the same stem: Камышловский муниципальный район is not Камышлов. Such names are matched only exactly.
+DISTRICT_MARK_RE = re.compile(r'(?<!\w)(?:м\.\s*р-н|р-н|м\.\s*о\.|г\.\s*о\.|муниципальн\w*\s+(?:район|округ)|городск\w*\s+округ|район|го)(?!\w)',
+                              re.I)
+
+
+def exact_municipality(name):
+    """Reference name for exactly this name, district and okrug marks aside; no stem or substring matching."""
+    return _INDEX.get(_key(DISTRICT_MARK_RE.sub(' ', name or '')))
+
+
 def lookup(name):
     canonical = canonical_municipality(name)
     if not canonical:

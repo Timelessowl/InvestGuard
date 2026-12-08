@@ -159,8 +159,9 @@ class SourceAdapter(ABC):
         ...
 
     def attach(self, db):
-        """The runner hands over its session before fetch: an adapter that needs stored state (auction lots for their
-        protocols) reads it there and never commits."""
+        """The runner hands over its session before fetch, for an adapter that needs stored state (auction lots for their
+        protocols). It never commits that session; an adapter that pauses between requests reads through short sessions
+        of its own on db.get_bind(), so the runner's transaction does not stay open through the pauses."""
 
     def snapshot_finished(self, db, started_at):
         """Called after the last batch of a full export (snapshot_complete). started_at is when this export began,

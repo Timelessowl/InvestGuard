@@ -15,9 +15,9 @@ from sqlalchemy import func, or_, select, text
 from sqlalchemy.dialects.postgresql import insert
 
 from .common import TZ
-from .database import ROOT, EventRecord, EventTypeRecord, LandLotEventRecord, LandLotRecord
+from .database import ROOT, EventRecord, EventTypeRecord, LandLotEventRecord, LandLotExclusionRecord, LandLotRecord
 from .events import escape_like, folded, iso, register_details
-from .geo import canonical_municipality
+from .geo import canonical_municipality, exact_municipality
 from .schemas import LandLot, LandLotDetail, LandLotEvent, LandLotPage
 from .service import NotFound
 
@@ -29,17 +29,19 @@ VRI_CODE_RE = re.compile(r'\d{1,2}(?:\.\d{1,2}){0,3}')
 # ОКЕИ: м², тыс. м², га, км², м² общей площади
 AREA_UNITS = {'055': Decimal(1), '058': Decimal(1000), '059': Decimal(10000), '061': Decimal(1_000_000), '081': Decimal(1)}
 AREA_TEXT_RE = re.compile(r'площад\w*\s*(?:[-–:]|составляет)?\s*(\d[\d\s]*(?:[.,]\d+)?)\s*(кв\.?\s*м|м2|м²|кв\.?\s*метр|га\b|гектар)', re.I)
-STATUS_TITLES = {'published': 'Опубликован', 'cancelled': 'Отменён', 'finished': 'Итоги без победителя-юрлица',
+# finished: the protocol names no winner (no admitted participants or nobody bid); a winner of any kind is 'awarded'.
+STATUS_TITLES = {'published': 'Опубликован', 'cancelled': 'Отменён', 'finished': 'Торги не состоялись',
                  'awarded': 'Определён победитель', 'contract': 'Заключён договор'}
 STATUS_RANK = {'published': 0, 'cancelled': 1, 'finished': 2, 'awarded': 2, 'contract': 3}
-STAGES = ('published', 'changed', 'cancelled', 'result', 'contract')
+STAGES = ('published', 'changed', 'cancelled', 'result', 'contract', 'participation')
 LOT_FIELDS = ('notice_version', 'title', 'bidding_type_code', 'bidding_type', 'bidding_form', 'deal_type', 'property_type', 'category',
-              'land_category', 'vri_code', 'vri_text', 'land_use_class', 'municipality', 'address', 'cadastral_number', 'area_m2',
-              'start_price', 'price_unit', 'lease_years', 'organizer_code', 'organizer_name', 'organizer_inn', 'published_at',
-              'bid_end_at', 'url')
-OUTCOME_FIELDS = ('winner_kind', 'winner_name', 'winner_inn', 'final_price', 'contract_number', 'contract_date', 'contract_price')
+              'land_category', 'vri_code', 'vri_text', 'land_use_class', 'region_code', 'municipality', 'address', 'cadastral_number',
+              'area_m2', 'start_price', 'price_unit', 'lease_years', 'organizer_code', 'organizer_name', 'organizer_inn', 'published_at',
+              'bid_end_at', 'auction_at', 'url')
+OUTCOME_FIELDS = ('winner_kind', 'winner_name', 'winner_inn', 'final_price', 'contract_number', 'contract_date', 'contract_price',
+                  'auction_end_at')
 NUMBERS = {'area_m2', 'start_price', 'lease_years', 'final_price', 'contract_price'}
-MOMENTS = {'published_at', 'bid_end_at'}
+MOMENTS = {'published_at', 'bid_end_at', 'auction_at', 'auction_end_at'}
 LIMITS = {'title': 1000, 'address': 1000, 'vri_text': 500, 'organizer_name': 500, 'winner_name': 500, 'bidding_type': 300, 'url': 2000}
 DEALS = {'sale', 'lease', 'development', 'concession', 'other'}  # the CHECK of land_lots.deal_type
 
@@ -194,11 +196,19 @@ def deal_type(bidding_code, contract_kind=None, texts=(), config=None):
     return config.biddingDeals.get(str(bidding_code or ''), 'other')
 
 
+# Property that is not loaded even when a lot name looks like real estate: garages and parking places, flats, rooms and
+# residential premises («нежилое помещение (гаражный бокс)» is a garage).
+NOT_LOADED_RE = re.compile(r'гараж|машин\w*-?\s*мест|машиномест|парковочн\w* мест|квартир|\bкомнат|\bжил\w* помещ')
+
+
 def property_from_text(value):
-    """Property type named in a lot name, for results of lots never seen published; None when it is not real estate."""
+    """Property type named in a lot name, for results of lots never seen published; None when it is not real estate
+    or is property that is not loaded (garages, flats, residential premises)."""
     key = fold(value)
     if re.search(r'земельн\w* участ|\bз/у\b|\bзу\b', key):
         return 'land'
+    if NOT_LOADED_RE.search(key):
+        return None
     if re.search(r'нежил\w* помещ', key):
         return 'premises'
     if re.search(r'незаверш', key):
@@ -255,37 +265,57 @@ REGION_PHRASE_RE = re.compile(r'российская\s+федерация|\bро
                               r'\b\d{6}\b', re.I)
 MUNICIPAL_RE = re.compile(r'(?:^|\s)(г\.\s*о\.|го|городской\s+округ|м\.\s*о\.|муниципальный\s+округ|м\.\s*р-н|муниципальный\s+район|'
                           r'р-н|район)(?=\s|$|\.)', re.I)
+CITY_OKRUG_RE = re.compile(r'г\.\s*о\.|го|городской\s+округ', re.I)
+# Городские округа named by an adjective of their centre. Only these: a district or okrug of the same stem around a town is
+# another municipality (м.р-н Камышловский, Ирбитское и Алапаевское МО, Каменский и Красноуфимский округа).
+CITY_OKRUGS = {
+    'арамильский': 'Арамиль', 'асбестовский': 'Асбест', 'богдановичский': 'Богданович', 'верхнепышминский': 'Верхняя Пышма',
+    'верхнесалдинский': 'Верхняя Салда', 'верхотурский': 'Верхотурье', 'ивдельский': 'Ивдель', 'камышловский': 'Камышлов',
+    'качканарский': 'Качканар', 'кировградский': 'Кировград', 'краснотурьинский': 'Краснотурьинск', 'кушвинский': 'Кушва',
+    'невьянский': 'Невьянск', 'нижнетуринский': 'Нижняя Тура', 'новоуральский': 'Новоуральск', 'ревдинский': 'Ревда',
+    'режевской': 'Реж', 'североуральский': 'Североуральск', 'серовский': 'Серов', 'сухоложский': 'Сухой Лог',
+    'сысертский': 'Сысерть', 'тавдинский': 'Тавда', 'талицкий': 'Талица', 'туринский': 'Туринск',
+}
 CITY_RE = re.compile(r'^(?:г\.\s*|г\s+|город\s+)(.+)$', re.I)
 SETTLEMENT_RE = re.compile(r'^(?:г\.\s*п\.|с\.\s*п\.|городское\s+поселение|сельское\s+поселение|р\.\s*п\.|рп\.?|пгт\.?)\s*(.+)$', re.I)
 STREET_RE = re.compile(r'\s(?:ул|улица|пр-т|проспект|пер|переулок|д|дом|мкр|тракт|километр|км)\b\.?', re.I)
 
 
+def district_municipality(name, city_okrug):
+    """Reference municipality of a district or okrug: by its exact name, a городской округ also by CITY_OKRUGS."""
+    return exact_municipality(name) or (CITY_OKRUGS.get(fold(name)) if city_okrug else None)
+
+
 def municipality_from(*texts):
     """Municipality of the region's reference from an address of ГИС Торги («обл. Свердловская, м.р-н Камышловский, с.п. …»):
-    a municipal district or okrug, then a city, then an urban or rural settlement. A district or city outside the
-    reference is kept as written, so linking sends it to manual review; None when nothing is named."""
+    a municipal district or okrug, then a city, then an urban or rural settlement. A district or okrug is matched only by
+    its exact name or as a городской округ of CITY_OKRUGS; a district or city outside the reference is kept as written
+    («м.р-н Камышловский»), so linking sends it to manual review; None when nothing is named."""
     candidates = {'municipal': [], 'city': [], 'settlement': []}
     for value in texts:
         for part in str(value or '').split(','):
             part = REGION_PHRASE_RE.sub(' ', part).strip(' .;')
             if not part:
                 continue
-            if MUNICIPAL_RE.search(part):
+            marked = MUNICIPAL_RE.search(part)
+            if marked:
                 name = MUNICIPAL_RE.sub(' ', part).strip(' .')
-                candidates['municipal'].append((name, part))
+                candidates['municipal'].append((name, part, bool(CITY_OKRUG_RE.fullmatch(marked.group(1).strip()))))
                 continue
             for kind, pattern in (('settlement', SETTLEMENT_RE), ('city', CITY_RE)):
                 match = pattern.match(part)
                 if match:
-                    candidates[kind].append((STREET_RE.split(' ' + match.group(1))[0].strip(' .'), part))
+                    candidates[kind].append((STREET_RE.split(' ' + match.group(1))[0].strip(' .'), part, False))
                     break
     for kind in ('municipal', 'city', 'settlement'):
-        for name, _ in candidates[kind]:
-            found = canonical_municipality(name) if name else None
+        for name, _, city_okrug in candidates[kind]:
+            if not name:
+                continue
+            found = district_municipality(name, city_okrug) if kind == 'municipal' else canonical_municipality(name)
             if found:
                 return found
     for kind in ('municipal', 'city'):
-        for name, part in candidates[kind]:
+        for name, part, _ in candidates[kind]:
             if name and len(name) <= 60 and not re.search(r'\d', name):
                 return part[:120] if kind == 'municipal' else name
     return None
@@ -358,7 +388,7 @@ def save_lot(db, event_id, details):
             for name in ('winner_kind', 'winner_name', 'winner_inn'):
                 if name in outcome:
                     setattr(record, name, outcome[name])
-        for name in ('final_price', 'contract_number', 'contract_date', 'contract_price'):
+        for name in ('final_price', 'contract_number', 'contract_date', 'contract_price', 'auction_end_at'):
             if outcome.get(name) is not None:
                 setattr(record, name, outcome[name])
     status, moment = details.get('status'), as_moment(details.get('status_at'))
@@ -380,6 +410,32 @@ def state_of(record):
             'lot_number': record.lot_number, 'notice_number': record.notice_number}
 
 
+def stamp(moment):
+    return moment.astimezone(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+
+
+def json_value(name, value):
+    """One representation of a lot field whether it was parsed from a document or read from land_lots: moments as
+    UTC stamps, numbers as normalised decimals. Event details are hashed, so a lot read back from the database must
+    not look changed."""
+    if value is None:
+        return None
+    if name in MOMENTS:
+        moment = as_moment(value)
+        return stamp(moment) if moment else None
+    if name in NUMBERS:
+        amount = number(value)
+        return format(amount.normalize(), 'f') if amount is not None else None
+    return value
+
+
+def lot_json(lot, keep_empty=True):
+    """Lot fields of event details. keep_empty=False drops unknown ones: a lot guessed from a protocol and the same lot
+    read back from the database then give equal details."""
+    found = {name: json_value(name, lot.get(name)) for name in LOT_FIELDS if name in lot}
+    return found if keep_empty else {name: value for name, value in found.items() if value is not None}
+
+
 def lot_state(db, source_id, notice_number, lot_number):
     """What is stored about a lot, for an adapter that meets its protocol, contract or new notice version."""
     record = db.scalar(select(LandLotRecord).filter_by(source_id=source_id, notice_number=notice_number, lot_number=int(lot_number)))
@@ -389,6 +445,18 @@ def lot_state(db, source_id, notice_number, lot_number):
 def notice_lots(db, source_id, notice_number):
     return [state_of(r) for r in db.scalars(select(LandLotRecord).filter_by(source_id=source_id, notice_number=notice_number)
                                             .order_by(LandLotRecord.lot_number))]
+
+
+def exclude(db, source_id, lots):
+    """Remembers lots of a read notice that are not loaded: (notice, lot, category, reason)."""
+    if lots:
+        db.execute(insert(LandLotExclusionRecord).values([
+            {'source_id': source_id, 'notice_number': notice, 'lot_number': int(lot), 'category': category, 'reason': reason}
+            for notice, lot, category, reason in lots]).on_conflict_do_nothing(index_elements=['source_id', 'notice_number', 'lot_number']))
+
+
+def excluded(db, source_id, notice_number, lot_number):
+    return db.get(LandLotExclusionRecord, (source_id, notice_number, int(lot_number))) is not None
 
 
 def organizer_codes(db, source_id):
@@ -415,7 +483,8 @@ def lot_out(record, config=None):
         municipality=record.municipality, address=record.address, cadastralNumber=record.cadastral_number,
         areaM2=to_float(record.area_m2), startPrice=to_float(record.start_price), priceUnit=record.price_unit,
         leaseYears=to_float(record.lease_years), organizerName=record.organizer_name, organizerInn=record.organizer_inn,
-        publishedAt=iso(record.published_at), bidEndAt=iso(record.bid_end_at), status=record.status,
+        publishedAt=iso(record.published_at), bidEndAt=iso(record.bid_end_at), auctionAt=iso(record.auction_at),
+        auctionEndAt=iso(record.auction_end_at), regionCode=record.region_code, status=record.status,
         statusTitle=STATUS_TITLES.get(record.status, record.status), statusAt=iso(record.status_at), statusNote=record.status_note,
         winnerKind=record.winner_kind, winnerName=record.winner_name, winnerInn=record.winner_inn, finalPrice=to_float(record.final_price),
         contractNumber=record.contract_number, contractDate=iso(record.contract_date), contractPrice=to_float(record.contract_price),

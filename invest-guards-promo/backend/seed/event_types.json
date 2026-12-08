@@ -22,6 +22,8 @@
    "description": "Договор купли-продажи или аренды участка или нежилой недвижимости с юрлицом по итогам торгов."},
   {"code": "land_lot_result", "title": "Итоги торгов без привязки к компании", "category": "site", "polarity": "neutral", "linkPolicy": "context",
    "description": "Итоги торгов или договор без юрлица-победителя с ИНН: торги не состоялись, победитель — физлицо или ИП, сведения не опубликованы, либо лот под жилую застройку."},
+  {"code": "land_lot_participation", "title": "Участие в торгах", "category": "site", "polarity": "neutral", "linkPolicy": "context",
+   "description": "Юрлицо с ИНН допущено к торгам по участку или нежилой недвижимости и участвовало в них, но не победило. Компания названа, карточка не привязывается."},
   {"code": "project_expertise", "title": "Заключение экспертизы", "category": "construction", "polarity": "positive", "linkPolicy": "company",
    "stage": "Проектирование", "description": "Получено заключение экспертизы проектной документации."},
   {"code": "construction_permit", "title": "Разрешение на строительство", "category": "construction", "polarity": "positive", "linkPolicy": "company",

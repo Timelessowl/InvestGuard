@@ -330,6 +330,10 @@ class LandLot(BaseModel):
     organizerInn: str | None = None
     publishedAt: str | None = None
     bidEndAt: str | None = None
+    # planned date of the auction from the notice and its actual end from the protocol
+    auctionAt: str | None = None
+    auctionEndAt: str | None = None
+    regionCode: str | None = None
     status: str
     statusTitle: str
     statusAt: str | None = None
