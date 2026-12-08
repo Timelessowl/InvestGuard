@@ -38,6 +38,9 @@ x-backend-env: &backend-env
   HIRING_SIGNALS_PATH: ${HIRING_SIGNALS_PATH:-}
   # Confidential list file inside the containers; mount it read-only in compose.override.yaml (not in Git).
   WATCHLIST_PATH: ${WATCHLIST_PATH:-}
+  # CSV import: over 6 MB also raise client_max_body_size for /api/imports in frontend/nginx.conf.
+  IMPORT_MAX_BYTES: ${IMPORT_MAX_BYTES:-5242880}
+  IMPORT_MAX_ROWS: ${IMPORT_MAX_ROWS:-20000}
   SOURCE_KINDS: rss
   # The scheduler runs in the worker service, not a second time inside the API.
   PIPELINE_WORKER: "0"
