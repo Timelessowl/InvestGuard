@@ -36,6 +36,14 @@ x-backend-env: &backend-env
   TRUDVSEM_OVERLAP_MINUTES: ${TRUDVSEM_OVERLAP_MINUTES:-60}
   VACANCY_CATEGORIES_PATH: ${VACANCY_CATEGORIES_PATH:-}
   HIRING_SIGNALS_PATH: ${HIRING_SIGNALS_PATH:-}
+  TORGI_BASE_URL: ${TORGI_BASE_URL:-https://torgi.gov.ru/new/opendata}
+  TORGI_REGION_CODE: ${TORGI_REGION_CODE:-66}
+  TORGI_REQUEST_DELAY_SECONDS: ${TORGI_REQUEST_DELAY_SECONDS:-60}
+  TORGI_MAX_REQUESTS: ${TORGI_MAX_REQUESTS:-30}
+  TORGI_START_DAYS: ${TORGI_START_DAYS:-7}
+  TORGI_TIMEOUT_SECONDS: ${TORGI_TIMEOUT_SECONDS:-60}
+  # Own land use classes: a path inside the containers, mount the file in compose.override.yaml (see README).
+  LAND_USE_CATEGORIES_PATH: ${LAND_USE_CATEGORIES_PATH:-}
   # Confidential list file inside the containers; mount it read-only in compose.override.yaml (not in Git).
   WATCHLIST_PATH: ${WATCHLIST_PATH:-}
   # CSV import: over 6 MB also raise client_max_body_size for /api/imports in frontend/nginx.conf.
