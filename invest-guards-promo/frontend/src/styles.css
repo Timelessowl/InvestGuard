@@ -2250,3 +2250,146 @@ mark {
   font-weight: 600;
   font-variant-numeric: tabular-nums;
 }
+
+/* Investment project block of the card */
+.project-panel h4 {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  margin: 22px 0 10px;
+}
+.project-panel h4 svg {
+  color: var(--brand);
+}
+.project-facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 12px 18px;
+  margin: 0 0 6px;
+}
+.project-facts dt {
+  font-size: 11px;
+  color: var(--text-secondary);
+  margin-bottom: 3px;
+}
+.project-facts dd {
+  margin: 0;
+  font-size: 13px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  overflow-wrap: anywhere;
+}
+.project-form {
+  display: grid;
+  gap: 12px;
+  padding: 14px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  margin-top: 8px;
+}
+.project-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 8px;
+}
+.project-item {
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  padding: 10px 12px;
+}
+.project-item-head {
+  display: grid;
+  grid-template-columns: 22px 1fr auto;
+  gap: 10px;
+  align-items: start;
+  font-size: 12px;
+}
+.project-item-head > div {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.project-item-head p {
+  margin: 4px 0 0;
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.6;
+}
+.project-item-head input[type="checkbox"] {
+  width: 18px;
+  height: 18px;
+  margin-top: 2px;
+}
+.project-item-actions {
+  margin-left: 32px;
+  gap: 4px 14px;
+}
+.project-item-actions .text-button {
+  min-height: 32px;
+}
+.confidence-badge,
+.match-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 5px;
+  font-size: 10px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.confidence-confirmed {
+  background: var(--success-soft);
+  color: var(--success);
+}
+.confidence-probable,
+.match-organization {
+  background: var(--blue-soft);
+  color: var(--blue);
+}
+.confidence-manual_review,
+.match-suggested,
+.match-name {
+  background: var(--warning-soft);
+  color: var(--warning);
+}
+.project-split,
+.project-merge {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: flex-end;
+  margin-top: 12px;
+}
+.project-split .field,
+.project-merge .field {
+  flex: 1 1 200px;
+}
+.history-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 10px;
+}
+.history-list li {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 12px;
+  padding-left: 12px;
+  border-left: 2px solid var(--border);
+}
+.rejection-confirm.project-confirm {
+  background: var(--brand-soft);
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+.rejection-confirm.project-confirm > svg {
+  color: var(--brand);
+}

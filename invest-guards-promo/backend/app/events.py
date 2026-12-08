@@ -12,7 +12,8 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.dialects.postgresql import insert
 
 from .common import normalize_company
-from .database import CandidateEventRecord, CandidateRecord, EventRecord, EventTypeRecord, EventVersionRecord, WatchlistOrgRecord
+from .database import (CandidateEventRecord, CandidateRecord, EventRecord, EventTypeRecord, EventVersionRecord, OrganizationRecord,
+                       WatchlistOrgRecord)
 from .focus import valid_inn
 from .geo import canonical_municipality
 from .schemas import EventDetail, EventOut, EventPage, EventType
@@ -233,7 +234,7 @@ def listed(db, records):
 
 
 def list_events(db, types=None, inn=None, company=None, municipality=None, source=None, processing=None, candidate=None,
-                date_from=None, date_to=None, limit=50, offset=0, watchlist=None):
+                date_from=None, date_to=None, limit=50, offset=0, watchlist=None, organization=None):
     conditions = []
     if types:
         conditions.append(EventRecord.event_type.in_(types))
@@ -257,6 +258,10 @@ def list_events(db, types=None, inn=None, company=None, municipality=None, sourc
         conditions.append(EventRecord.event_date >= date_from)
     if date_to:
         conditions.append(EventRecord.event_date <= date_to)
+    if organization is not None:
+        # By the resolved organisation or its INN: events not linked yet have no organisation_id.
+        inn = select(OrganizationRecord.inn).where(OrganizationRecord.id == organization).scalar_subquery()
+        conditions.append(or_(EventRecord.organization_id == organization, EventRecord.inn == inn))
     if watchlist is not None:
         on_list = EventRecord.inn.in_(select(WatchlistOrgRecord.inn))
         conditions.append(on_list if watchlist else or_(EventRecord.inn.is_(None), ~on_list))

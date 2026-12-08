@@ -39,6 +39,14 @@ export const watchlistMarkSchema = z.object({
   match: z.enum(watchlistMatches).catch("name"),
 });
 export type WatchlistMark = z.infer<typeof watchlistMarkSchema>;
+// What tells one project of a company from another; absent in older cards and backends.
+export const projectInfoSchema = z.object({
+  projectType: z.string().nullable().default(null),
+  objectName: z.string().nullable().default(null),
+  addresses: z.array(z.string()).default([]),
+  cadastralNumbers: z.array(z.string()).default([]),
+});
+export type ProjectInfo = z.infer<typeof projectInfoSchema>;
 export const candidateSchema = z.object({
   id: z.string().min(1),
   company: z.string().min(1),
@@ -103,6 +111,9 @@ export const candidateSchema = z.object({
     .default(null),
   // Absent in older backends and in PATCH/POST answers; a malformed mark must not break the whole state.
   watchlist: watchlistMarkSchema.nullable().default(null).catch(null),
+  project: projectInfoSchema.nullable().default(null).catch(null),
+  // Set when the card was merged into another project; such cards are not in the queue.
+  mergedInto: z.string().nullable().default(null).catch(null),
 });
 export type Candidate = z.infer<typeof candidateSchema>;
 export const newSignalSchema = z.object({
@@ -389,6 +400,119 @@ export const watchlistImportReportSchema = z.object({
   importedAt: z.string(),
 });
 export type WatchlistImportReport = z.infer<typeof watchlistImportReportSchema>;
+
+export const confidenceLevels = ["confirmed", "probable", "manual_review"] as const;
+export type Confidence = (typeof confidenceLevels)[number];
+export const confidenceLabels: Record<Confidence, string> = {
+  confirmed: "Подтверждено",
+  probable: "Вероятно",
+  manual_review: "Нужна проверка",
+};
+export const projectStages = ["Анонс", "Подготовка", "Проектирование", "Строительство", "Запуск", "Неизвестно"] as const;
+export const actorLabels: Record<string, string> = { system: "Система", analyst: "Аналитик", assistant: "Ассистент" };
+export const organizationBriefSchema = z.object({
+  id: z.number(),
+  inn: z.string().nullable().default(null),
+  ogrn: z.string().nullable().default(null),
+  name: z.string(),
+});
+export type OrganizationBrief = z.infer<typeof organizationBriefSchema>;
+export const historyEntrySchema = z.object({
+  id: z.number(),
+  cardId: z.string(),
+  at: z.string(),
+  actor: z.string(),
+  action: z.string(),
+  title: z.string(),
+  fromValue: z.string().nullable().default(null),
+  toValue: z.string().nullable().default(null),
+  reason: z.string().nullable().default(null),
+  eventId: z.number().nullable().default(null),
+  otherId: z.string().nullable().default(null),
+  eventTitle: z.string().nullable().default(null),
+});
+export type HistoryEntry = z.infer<typeof historyEntrySchema>;
+export const timelineItemSchema = z.object({
+  date: z.string().nullable().default(null),
+  displayDate: z.string().default(""),
+  kind: z.string(),
+  title: z.string(),
+  source: z.string(),
+  url: z.string().nullable().default(null),
+  eventId: z.number().nullable().default(null),
+  eventType: z.string().nullable().default(null),
+  typeTitle: z.string().nullable().default(null),
+  confidence: z.enum(confidenceLevels).nullable().default(null).catch(null),
+  linkedBy: z.string().nullable().default(null),
+  municipality: z.string().nullable().default(null),
+});
+export type TimelineItem = z.infer<typeof timelineItemSchema>;
+export const projectHistorySchema = z.object({
+  id: z.string(),
+  company: z.string(),
+  stage: z.string(),
+  status: statusSchema.catch("new"),
+  organization: organizationBriefSchema.nullable().default(null),
+  project: projectInfoSchema.nullable().default(null),
+  firstSeenAt: z.string(),
+  firstEvent: timelineItemSchema.nullable().default(null),
+  lastEventDate: z.string().nullable().default(null),
+  timeline: timelineItemSchema.array().default([]),
+  sources: z.array(z.object({
+    source: z.string(),
+    count: z.number(),
+    firstDate: z.string().nullable().default(null),
+    lastDate: z.string().nullable().default(null),
+  })).default([]),
+  stageChanges: historyEntrySchema.array().default([]),
+  changes: historyEntrySchema.array().default([]),
+  mergedInto: z.string().nullable().default(null),
+  mergedFrom: z.array(z.string()).default([]),
+});
+export type ProjectHistory = z.infer<typeof projectHistorySchema>;
+export const projectBriefSchema = z.object({
+  id: z.string(),
+  company: z.string(),
+  city: z.string(),
+  stage: z.string(),
+  status: z.string(),
+  inn: z.string().nullable().default(null),
+  projectType: z.string().nullable().default(null),
+  events: z.number().default(0),
+  reason: z.string().default(""),
+});
+export type ProjectBrief = z.infer<typeof projectBriefSchema>;
+export const relatedEventSchema = z.object({
+  event: eventSchema,
+  match: z.enum(["suggested", "organization", "name"]).catch("organization"),
+  reason: z.string().default(""),
+});
+export type RelatedEvent = z.infer<typeof relatedEventSchema>;
+export const relatedProjectsSchema = z.object({
+  organization: organizationBriefSchema.nullable().default(null),
+  projects: projectBriefSchema.array().default([]),
+  nameMatches: projectBriefSchema.array().default([]),
+  events: relatedEventSchema.array().default([]),
+});
+export type RelatedProjects = z.infer<typeof relatedProjectsSchema>;
+export const splitResultSchema = z.object({ source: candidateSchema, target: candidateSchema });
+export interface ProjectPatch {
+  city?: string;
+  inn?: string;
+  projectType?: string;
+  objectName?: string;
+  addresses?: string[];
+  cadastralNumbers?: string[];
+  stage?: string;
+  reason?: string;
+}
+export interface SplitRequest {
+  eventIds: number[];
+  evidenceUrls: string[];
+  targetId?: string;
+  city?: string;
+  reason?: string;
+}
 
 export const pilotAnalyticsSchema = z.object({
   confirmationRate: z.string(),

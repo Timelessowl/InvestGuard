@@ -60,11 +60,14 @@ def test_linking_rules_for_existing_cards(database_url):
              event('construction_permit', 'Склад в Екатеринбурге', inn=other, place='Екатеринбург'),
              event('construction_permit', 'Склад в Ирбите', inn=other, place='Ирбит'))
         result = link(sessions)
-        assert result['processed'] == 9 and result['linked'] == 3 and result['review'] == 4
+        assert result['processed'] == 9 and result['linked'] == 2 and result['review'] == 5
         found = events_by_title(api)
         linked = found['Заявка на 2 МВт']
         assert linked['processingStatus'] == 'linked' and linked['candidates'] == [{'id': 'INV-0254', 'confidence': 'confirmed'}]
-        assert found['Отказ: нет свободной мощности']['candidates'][0]['confidence'] == 'confirmed', 'no municipality: company level'
+        # P7: without a place only the INN matched: a suggestion for the analyst, not a link with evidence.
+        refusal = found['Отказ: нет свободной мощности']
+        assert refusal['processingStatus'] == 'review' and 'Совпал только ИНН' in refusal['processingReason']
+        assert refusal['candidates'] == [{'id': 'INV-0254', 'confidence': 'manual_review'}], 'no municipality: only a suggestion'
         moved = found['Склад в Нижнем Тагиле']
         assert moved['processingStatus'] == 'review' and 'другой проект' in moved['processingReason']
         assert moved['candidates'] == [{'id': 'INV-0254', 'confidence': 'manual_review'}]
@@ -77,7 +80,7 @@ def test_linking_rules_for_existing_cards(database_url):
         card = api.get('/api/candidates/INV-0254').json()
         assert Candidate.model_validate(card).origin == 'demo'
         evidence = [e for e in card['evidence'] if e['kind'] == 'event']
-        assert len(evidence) == 2 and len(card['evidence']) == 4
+        assert len(evidence) == 1 and len(card['evidence']) == 3
         assert evidence[0]['eventId'] == linked['id'] and evidence[0]['eventType'] == 'engineering_connection'
         assert evidence[0]['occurredAt'] == SOON.isoformat() and evidence[0]['url'] == 'https://rosseti.test/1'
         assert evidence[0]['source'] == 'Россети Урал · Заявка на техприсоединение' and '2000 кВт' in evidence[0]['excerpt']
@@ -121,8 +124,9 @@ def test_threshold_creates_card_from_events(database_url):
         for title in ('Разрешение на цех', 'Экспертиза проекта', 'Разрешение (повтор)', 'Заявка на мощность'):
             assert found[title]['candidates'] == [{'id': card.id, 'confidence': 'confirmed'}]
         assert found['Отказ в подключении']['processingStatus'] == 'waiting'
-        assert link(sessions)['linked'] == 1, 'a waiting obstacle joins the card once it exists'
-        assert events_by_title(api)['Отказ в подключении']['candidates'] == [{'id': card.id, 'confidence': 'confirmed'}]
+        # P7: once the card exists the waiting obstacle is offered to it; without a place only the INN matched, so no link.
+        assert link(sessions)['review'] == 1, 'a waiting obstacle is offered to the card once it exists'
+        assert events_by_title(api)['Отказ в подключении']['candidates'] == [{'id': card.id, 'confidence': 'manual_review'}], 'no place'
         assert 'risk' not in cards[0] or cards[0]['risk'] is None, 'no automatic Focus checks for event cards'
         assert api.get('/api/state').status_code == 200
     finally:
@@ -136,7 +140,8 @@ def test_threshold_needs_one_municipality_and_window(database_url):
         push(sessions, event('construction_permit', 'Цех в Ревде', inn=inn), event('engineering_connection', 'Сети в Серове', inn=inn, place='Серов'))
         link(sessions)
         found = events_by_title(api)
-        assert {found['Цех в Ревде']['processingStatus'], found['Сети в Серове']['processingStatus']} == {'waiting', 'review'}
+        # P7: each municipality is a site of its own; neither has enough signs yet.
+        assert {found['Цех в Ревде']['processingStatus'], found['Сети в Серове']['processingStatus']} == {'waiting'}
         old = make_inn('667100004')
         push(sessions, event('construction_permit', 'Давнее разрешение', inn=old, day=date.today() - timedelta(days=400)),
              event('engineering_connection', 'Свежая заявка', inn=old))
@@ -244,7 +249,9 @@ def test_place_outside_reference_is_kept_and_reviewed(database_url):
         assert moved['processingStatus'] == 'review' and 'не найден в справочнике' in moved['processingReason']
         assert moved['candidates'] == [{'id': 'INV-0254', 'confidence': 'manual_review'}]
         assert event_evidence(api, 'INV-0254') == []
-        assert {found['Цех']['processingStatus'], found['Сети']['processingStatus']} == {'waiting', 'review'}
+        # P7: undecided review events stay in the site group, so both get the same outside-the-region verdict.
+        assert {found['Цех']['processingStatus'], found['Сети']['processingStatus']} == {'review'}
+        assert 'не найден в справочнике' in found['Цех']['processingReason']
         assert not [c for c in api.get('/api/candidates').json() if c['origin'] == 'events'], 'no card outside the region'
         assert [e['title'] for e in api.get('/api/events?municipality=Тюмень').json()['items']] == ['Склад в Тюмени']
         assert api.get('/api/events?municipality=Ревда').json()['total'] == 0

@@ -5,6 +5,8 @@ from zoneinfo import ZoneInfo
 TZ = ZoneInfo('Asia/Yekaterinburg')
 MONTHS = ['янв', 'фев', 'мар', 'апр', 'май', 'июн', 'июл', 'авг', 'сен', 'окт', 'ноя', 'дек']
 LEGAL_FORMS = r'(ООО|ОАО|ЗАО|АО|ПАО|НАО|ПК|НПО|НПП|ГК|ИП|ФГУП|МУП|ГУП)'
+# Project stages in order; a card stage outside this list (demo, manual) is never moved by rules.
+STAGES = ['Анонс', 'Подготовка', 'Проектирование', 'Строительство', 'Запуск', 'Неизвестно']
 
 
 def display_date(moment=None):

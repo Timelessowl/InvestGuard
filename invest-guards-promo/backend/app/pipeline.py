@@ -1,18 +1,21 @@
 import json
 import logging
 import math
+import os
 import re
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import select, text
 
-from . import clickbait
-from .common import TZ, display_date, initials, normalize_company, overall_score, urgency_for
+from . import clickbait, history, organizations
+from .common import STAGES, TZ, display_date, initials, normalize_company, overall_score, urgency_for
 from .database import CandidateRecord, DocumentRecord, SourceRecord, insert_candidate
 from .focus import FocusError, valid_inn
 from .geo import REGION_RE, canonical_municipality, lookup
 from .llm import BudgetExceeded, LlmError, LlmRefusal
 from .schemas import Candidate, Evidence
+from .watchlist import name_key
 
 log = logging.getLogger(__name__)
 
@@ -20,7 +23,6 @@ INVEST_RE = re.compile(r'завод|производств|цех[аеуо]?\b|�
                        r'расширени|импортозамещ|технопарк|\bОЭЗ\b|экономическ\w* зон|резидент|комбинат|оборудовани|'
                        r'рабочих мест|млрд|логистическ\w* (центр|комплекс)', re.I)
 SIGNAL_TYPES = ['Расширение производства', 'Новый объект', 'Модернизация', 'Импортозамещение', 'Новая технология', 'Другое']
-STAGES = ['Анонс', 'Подготовка', 'Проектирование', 'Строительство', 'Запуск', 'Неизвестно']
 SECTORS = ['Машиностроение', 'Металлургия', 'Химическая промышленность', 'Композитные материалы', 'Строительные материалы',
            'Пищевая промышленность', 'Сельское хозяйство', 'Логистика', 'Энергетика', 'IT и связь', 'Медицина и фармацевтика',
            'Лесная и деревообработка', 'Туризм и гостиницы', 'Торговля и сервис', 'Другое']
@@ -153,14 +155,86 @@ def attach_evidence(record, evidence):
     return candidate
 
 
-def find_candidate(db, company):
-    key = normalize_company(company)
-    if len(key) < 3:
-        return None
-    for record in db.scalars(select(CandidateRecord)):
-        if normalize_company(record.payload.get('company', '')) == key:
-            return record
-    return None
+CONFIDENCE_TEXT = {'confirmed': 'подтверждённое совпадение', 'probable': 'вероятное совпадение'}
+
+
+def news_strict():
+    return os.environ.get('NEWS_MERGE_STRICT', '1') != '0'
+
+
+def project_type(payload):
+    """Project type of a card: set by the analyst, else the AI signal type."""
+    return (payload.get('project') or {}).get('projectType') or (payload.get('signalType') if payload.get('signalType') in SIGNAL_TYPES else None)
+
+
+@dataclass
+class Match:
+    record: object = None
+    confidence: str | None = None
+    reason: str = ''
+    related: list = field(default_factory=list)  # likely cards when nothing is certain enough to merge
+
+
+def active_cards(db):
+    return list(db.scalars(select(CandidateRecord).where(CandidateRecord.merged_into.is_(None)).order_by(CandidateRecord.number)))
+
+
+def place_of(value):
+    """Municipality from the regional reference. Anything else («Свердловская область», a district, an empty answer)
+    counts as no place, as in the event linker: it is not a site to tell projects apart."""
+    return canonical_municipality((value or '').strip()) if (value or '').strip() not in ('', 'Не указан') else None
+
+
+def city_of(record):
+    return place_of(record.payload.get('city'))
+
+
+def choose(pool, place, signal_type, basis, by_inn):
+    """One project among the organisation's cards, or none with the likely ones listed."""
+    if place:
+        same = [r for r in pool if city_of(r) == place]
+        if len(same) == 1:
+            return Match(same[0], 'confirmed' if by_inn and len(pool) == 1 else 'probable', f'Совпали {basis} и муниципалитет')
+        if same:
+            typed = [r for r in same if signal_type and project_type(r.payload) == signal_type]
+            if len(typed) == 1:
+                return Match(typed[0], 'probable', f'Совпали {basis}, муниципалитет и тип проекта')
+            return Match(reason='Несколько карточек компании в этом муниципалитете: проект однозначно не определить', related=same)
+        if len(pool) == 1 and not city_of(pool[0]):
+            return Match(pool[0], 'probable', f'Совпало {basis}, у карточки не указан муниципалитет')
+        return Match(reason=f'Компания уже есть в очереди, но в другом муниципалитете: возможно, это другой проект', related=pool)
+    if len(pool) == 1:
+        return Match(pool[0], 'probable', f'Совпало {basis}, муниципалитет в публикации не указан')
+    return Match(reason='Муниципалитет в публикации не указан, у компании несколько карточек', related=pool)
+
+
+def find_candidate(db, company, inn=None, municipality=None, signal_type=None):
+    """Card of the same project for a news item.
+    Strict (NEWS_MERGE_STRICT=1, default): by the INN when the text gives one, otherwise by the exact normalised name,
+    and only within one municipality; a different INN is a different legal entity. A news item with an INN joins only
+    cards with that INN: a same-name card without an INN is listed, never given the INN on a name match. An uncertain
+    case is not merged: the news gets its own card and the likely ones are listed for the analyst. Legacy (0): the
+    first card with the same normalised name, as before projects were introduced."""
+    if not news_strict():
+        key = normalize_company(company)
+        if len(key) < 3:
+            return Match()
+        record = next((r for r in active_cards(db) if normalize_company(r.payload.get('company', '')) == key), None)
+        return Match(record, 'probable', 'Совпало название компании') if record else Match()
+    place = place_of(municipality)
+    key = name_key(company)
+    cards = active_cards(db)
+    if inn:
+        pool, basis, by_inn = [r for r in cards if r.inn_key == inn], 'ИНН', True
+        if not pool:
+            named = [r for r in cards if not r.inn_key and len(key) >= 3 and name_key(r.payload.get('company', '')) == key]
+            return Match(reason='Совпадает название, но в карточке нет ИНН: та же ли это организация, решает аналитик',
+                         related=named) if named else Match()
+    else:
+        if len(key) < 3:
+            return Match()
+        pool, basis, by_inn = [r for r in cards if name_key(r.payload.get('company', '')) == key], 'название', False
+    return choose(pool, place, signal_type, basis, by_inn) if pool else Match()
 
 
 def build_candidate(doc, source_name, triage, card):
@@ -190,18 +264,42 @@ def finish(doc, stage, reason, candidate_number=None):
         doc.candidate_number = candidate_number
 
 
-def enrich(record, inn, focus):
-    """Store the initiator's INN on the card and, when Focus auto-checks are on, its risk report."""
+def enrich(record, inn, focus, db=None):
+    """Store the initiator's INN on the card and, when Focus auto-checks are on, its risk report. Focus is never asked
+    without an INN that appears in the text. Another INN than the card's is a sign of a wrong merge: the card goes to
+    review and the history says why, the stored INN stays."""
     if not inn:
         return
     payload = dict(record.payload)
-    payload['inn'] = payload.get('inn') or inn
+    current = payload.get('inn')
+    if current and current != inn:
+        if db is not None:
+            history.record(db, record.number, 'inn_conflict', 'system', current, inn, 'В публикации указан другой ИНН: проверьте, тот ли это проект')
+            if payload.get('status') == 'new':
+                history.record(db, record.number, 'status', 'system', 'new', 'review', 'Другой ИНН в публикации')
+        if payload.get('status') == 'new':
+            payload['status'] = 'review'
+        record.payload = payload
+        return
+    if not current:
+        payload['inn'] = inn
+        if db is not None:
+            history.record(db, record.number, 'inn', 'system', None, inn, 'ИНН указан в тексте публикации')
+            organizations.ensure(db, inn, payload.get('company'), 'card')
     if focus and focus.settings.configured and focus.settings.auto_check and not payload.get('risk'):
         try:
             payload['risk'] = focus.check(payload['inn'])
         except FocusError as error:
             log.warning('Focus check for %s failed: %s', record.number, error)
     record.payload = payload
+
+
+def followed(db, number):
+    """The card a document belongs to now: a merged card hands over to the one it was merged into."""
+    record = db.get(CandidateRecord, number, with_for_update=True)
+    while record is not None and record.merged_into:
+        record = db.get(CandidateRecord, record.merged_into, with_for_update=True)
+    return record
 
 
 def process_document(db, llm, doc, sources, focus=None):
@@ -221,10 +319,11 @@ def process_document(db, llm, doc, sources, focus=None):
         if best.stage == 'rejected':
             return finish(doc, 'rejected', f'Повтор отклонённого документа #{best.id}')
         if best.candidate_number:
-            record = db.get(CandidateRecord, best.candidate_number, with_for_update=True)
+            record = followed(db, best.candidate_number)
             if record:
                 attach_evidence(record, evidence_for(doc, source_name))
-                return finish(doc, 'merged', f'Повтор документа #{best.id}', best.candidate_number)
+                history.record(db, record.number, 'evidence', 'system', None, None, f'{source_name}: {doc.title[:150]}. Повтор документа #{best.id}')
+                return finish(doc, 'merged', f'Повтор документа #{best.id}', record.number)
     triage = llm.chat_json([{'role': 'system', 'content': TRIAGE_PROMPT}, {'role': 'user', 'content': document_prompt(doc, source_name)}],
                            TRIAGE_SCHEMA, purpose='triage', model=llm.settings.triage_model, max_tokens=500)
     doc.extraction = triage
@@ -232,18 +331,32 @@ def process_document(db, llm, doc, sources, focus=None):
         return finish(doc, 'rejected', triage.get('reason') or 'Не инвестиционный сигнал')
     if clamp(triage['confidence']) < 50:
         return finish(doc, 'rejected', f'Низкая уверенность ({clamp(triage["confidence"])}): {triage.get("reason", "")}')
-    existing = find_candidate(db, triage['company'])
+    inn = find_inn(triage.get('inn', ''), doc.title, doc.body)
+    match = find_candidate(db, triage['company'], inn, triage['municipality'], triage['signal_type'])
+    existing = match.record
     if existing:
         db.refresh(existing, with_for_update=True)
+    if existing is not None and not existing.merged_into:
         attach_evidence(existing, evidence_for(doc, source_name, triage['key_quote']))
-        enrich(existing, find_inn(triage.get('inn', ''), doc.title, doc.body), focus)
-        return finish(doc, 'merged', f'Добавлено к {existing.payload["id"]}', existing.number)
+        history.record(db, existing.number, 'evidence', 'system', None, match.confidence, f'{source_name}: {doc.title[:150]}. {match.reason}')
+        enrich(existing, inn, focus, db)
+        return finish(doc, 'merged', f'Добавлено к {existing.payload["id"]} ({CONFIDENCE_TEXT[match.confidence]}): {match.reason}', existing.number)
     card = llm.chat_json([{'role': 'system', 'content': SCORE_PROMPT},
                           {'role': 'user', 'content': f'{document_prompt(doc, source_name)}\n\nИзвлечённые факты: {json.dumps(triage, ensure_ascii=False)}'}],
                          SCORE_SCHEMA, purpose='scoring', model=llm.settings.smart_model, max_tokens=900)
     record = insert_candidate(db, build_candidate(doc, source_name, triage, card))
-    enrich(record, find_inn(triage.get('inn', ''), doc.title, doc.body), focus)
-    return finish(doc, 'signal', f'Создана карточка {record.payload["id"]}', record.number)
+    history.record(db, record.number, 'created', 'system', None, 'ai', f'{source_name}: {doc.title[:200]}')
+    note = ''
+    if match.related:
+        # Not merged: not certain enough. The analyst sees the likely cards on both sides and can merge them.
+        ids = ', '.join(r.payload['id'] for r in match.related[:5])
+        history.record(db, record.number, 'possible_duplicate', 'system', None, ids, match.reason,
+                       details={'cards': [r.number for r in match.related[:5]]})
+        for other in match.related[:5]:
+            history.record(db, other.number, 'possible_duplicate', 'system', None, record.payload['id'], match.reason, other=record.number)
+        note = f'; возможно, тот же проект: {ids}'
+    enrich(record, inn, focus, db)
+    return finish(doc, 'signal', f'Создана карточка {record.payload["id"]}{note}', record.number)
 
 
 def process_pending(sessions, llm, limit=20, focus=None):

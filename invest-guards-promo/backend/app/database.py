@@ -26,6 +26,8 @@ class CandidateRecord(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=text('now()'))
     # Generated from payload: indexed INN lookup without touching the write paths.
     inn_key: Mapped[str | None] = mapped_column(Text, Computed("payload ->> 'inn'", persisted=True))
+    # Set when an analyst merged the card into another project: it leaves the queue, its history stays.
+    merged_into: Mapped[int | None] = mapped_column(BigInteger, ForeignKey('candidates.number'))
 
 
 class SourceRecord(Base):
@@ -98,6 +100,8 @@ class EventRecord(Base):
     processed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     attempts: Mapped[int] = mapped_column(Integer, server_default=text('0'))
     duplicate_of: Mapped[int | None] = mapped_column(BigInteger, ForeignKey('source_events.id'))
+    # Legal entity found by INN or a confirmed OGRN / employer id; set by the linker.
+    organization_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey('organizations.id'))
 
 
 class EventVersionRecord(Base):
@@ -118,6 +122,72 @@ class CandidateEventRecord(Base):
     confidence: Mapped[str] = mapped_column(Text)
     linked_by: Mapped[str] = mapped_column(Text)
     reason: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=text('now()'))
+
+
+class CandidateEventVetoRecord(Base):
+    """The analyst detached the event from the card: rules never link them again."""
+    __tablename__ = 'candidate_event_vetoes'
+    candidate_number: Mapped[int] = mapped_column(BigInteger, ForeignKey('candidates.number'), primary_key=True)
+    event_id: Mapped[int] = mapped_column(BigInteger, ForeignKey('source_events.id'), primary_key=True)
+    reason: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=text('now()'))
+
+
+class CandidateHistoryRecord(Base):
+    __tablename__ = 'candidate_history'
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    candidate_number: Mapped[int] = mapped_column(BigInteger, ForeignKey('candidates.number'))
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=text('clock_timestamp()'))
+    actor: Mapped[str] = mapped_column(Text)
+    action: Mapped[str] = mapped_column(Text)
+    from_value: Mapped[str | None] = mapped_column(Text)
+    to_value: Mapped[str | None] = mapped_column(Text)
+    reason: Mapped[str | None] = mapped_column(Text)
+    event_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey('source_events.id'))
+    other_number: Mapped[int | None] = mapped_column(BigInteger, ForeignKey('candidates.number'))
+    details: Mapped[dict] = mapped_column(JSONB, server_default=text("'{}'::jsonb"))
+
+
+class OrganizationRecord(Base):
+    __tablename__ = 'organizations'
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    inn: Mapped[str | None] = mapped_column(Text, unique=True)
+    ogrn: Mapped[str | None] = mapped_column(Text, unique=True)
+    name: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=text('now()'))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=text('now()'))
+
+
+class OrganizationIdentifierRecord(Base):
+    __tablename__ = 'organization_identifiers'
+    scheme: Mapped[str] = mapped_column(Text, primary_key=True)
+    value: Mapped[str] = mapped_column(Text, primary_key=True)
+    organization_id: Mapped[int] = mapped_column(BigInteger, ForeignKey('organizations.id'))
+    verified: Mapped[bool] = mapped_column(Boolean, server_default=text('true'))
+    source: Mapped[str] = mapped_column(Text)
+    note: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=text('now()'))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=text('now()'))
+
+
+class OrganizationNameRecord(Base):
+    __tablename__ = 'organization_names'
+    organization_id: Mapped[int] = mapped_column(BigInteger, ForeignKey('organizations.id'), primary_key=True)
+    name: Mapped[str] = mapped_column(Text, primary_key=True)
+    source: Mapped[str] = mapped_column(Text)
+    first_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=text('now()'))
+    last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=text('now()'))
+
+
+class OrganizationRelationRecord(Base):
+    __tablename__ = 'organization_relations'
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    organization_id: Mapped[int] = mapped_column(BigInteger, ForeignKey('organizations.id'))
+    related_id: Mapped[int] = mapped_column(BigInteger, ForeignKey('organizations.id'))
+    kind: Mapped[str] = mapped_column(Text)
+    note: Mapped[str | None] = mapped_column(Text)
+    source: Mapped[str] = mapped_column(Text, server_default=text("'analyst'"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=text('now()'))
 
 

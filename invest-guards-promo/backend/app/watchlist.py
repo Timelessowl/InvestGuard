@@ -491,7 +491,7 @@ def overview(db):
     cards = {}
     if inns:
         statement = select(CandidateRecord.number, CandidateRecord.payload['company'].astext, CandidateRecord.payload['status'].astext,
-                           CandidateRecord.inn_key).order_by(CandidateRecord.number)
+                           CandidateRecord.inn_key).where(CandidateRecord.merged_into.is_(None)).order_by(CandidateRecord.number)
         for number, company, status, inn in db.execute(statement):
             orgs, kind = match(inn, company, by_inn, by_key)
             for org in orgs:

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
-  eventDetailSchema, eventPageSchema, stateSchema, watchlistImportReportSchema, watchlistOverviewSchema,
+  eventDetailSchema, eventPageSchema, projectHistorySchema, relatedProjectsSchema, stateSchema, watchlistImportReportSchema,
+  watchlistOverviewSchema,
 } from "./models";
 import { isWorkingSource } from "./selectors";
 import { eventQuery } from "../services/repository";
@@ -146,6 +147,40 @@ describe("/api/state compatibility", () => {
       rejected: [{ line: 4, reason: "не сходится контрольная сумма ИНН" }], importedAt: "2026-12-08T10:00:00+00:00" });
     expect(report).toMatchObject({ sections: 0, previous: 0, encoding: "utf-8", delimiter: "semicolon" });
     expect(watchlistImportReportSchema.parse({ ...report, organisations: 1 }).organisations).toBe(1);
+  });
+  it("keeps project fields optional and tolerant", () => {
+    const project = { ...card, id: "INV-0310", project: { projectType: "Новый объект", cadastralNumbers: ["66:41:0204016:15"] } };
+    const merged = { ...card, id: "INV-0311", mergedInto: "INV-0310", project: { addresses: "не список" } };
+    const state = stateSchema.parse({ candidates: [card, project, merged], sources: [oldSource], pilotAnalytics: pilot, pipeline });
+    expect(state.candidates[0]).toMatchObject({ project: null, mergedInto: null });
+    expect(state.candidates[1].project).toEqual({ projectType: "Новый объект", objectName: null, addresses: [],
+      cadastralNumbers: ["66:41:0204016:15"] });
+    expect(state.candidates[2]).toMatchObject({ project: null, mergedInto: "INV-0310" });
+  });
+  it("parses project history and related projects", () => {
+    const history = projectHistorySchema.parse({
+      id: "INV-0310", company: "ООО «Тестовый завод»", stage: "Подготовка", status: "new", firstSeenAt: "2026-12-01T10:00:00+00:00",
+      organization: { id: 1, inn: "0000001011", ogrn: null, name: "ООО «Тестовый завод»" },
+      firstEvent: { date: "2026-10-01", displayDate: "1 окт 2026", kind: "event", title: "Массовый найм", source: "Работа России",
+        eventId: 5, confidence: "confirmed" },
+      timeline: [{ date: null, displayDate: "24 сен", kind: "document", title: "Новость", source: "E1.ru", url: "https://e1.ru/1",
+        confidence: "unknown" }],
+      changes: [{ id: 1, cardId: "INV-0310", at: "2026-12-01T10:00:00+00:00", actor: "system", action: "created", title: "Карточка создана" }],
+    });
+    expect(history.timeline[0]).toMatchObject({ confidence: null, eventId: null, municipality: null });
+    expect(history).toMatchObject({ mergedFrom: [], sources: [], stageChanges: [], mergedInto: null });
+    expect(history.changes[0]).toMatchObject({ fromValue: null, reason: null, otherId: null });
+    const event = {
+      id: 7, sourceId: "rosseti", externalId: null, type: "engineering_connection", typeTitle: "Заявка", category: "infrastructure",
+      title: "Заявка", companyName: null, inn: null, ogrn: null, municipality: null, address: null, cadastralNumber: null, latitude: null,
+      longitude: null, locationPrecision: null, eventDate: null, status: null, value: null, valueUnit: null, url: null,
+      collectedAt: "2026-12-01T10:00:00+00:00", updatedAt: "2026-12-01T10:00:00+00:00", lastSeenAt: "2026-12-01T10:00:00+00:00",
+      processingStatus: "review", processingReason: null,
+    };
+    const related = relatedProjectsSchema.parse({ events: [{ event, match: "fuzzy", reason: "x" }],
+      projects: [{ id: "INV-0311", company: "Тест", city: "Ревда", stage: "Анонс", status: "new" }] });
+    expect(related.events[0].match).toBe("organization");
+    expect(related).toMatchObject({ organization: null, nameMatches: [], projects: [{ events: 0, reason: "", inn: null }] });
   });
   it("builds event filter queries", () => {
     expect(eventQuery({ watchlist: true })).toBe("?watchlist=true");
