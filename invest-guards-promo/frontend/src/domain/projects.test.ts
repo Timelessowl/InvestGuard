@@ -50,15 +50,15 @@ describe("project helpers", () => {
   });
   it("offers merge candidates without the card itself, exported ones and other legal entities", () => {
     const project = (id: string, status = "new", inn: string | null = null) => ({ id, company: "Тест", city: "Ревда", stage: "Анонс", status,
-      inn, projectType: null, events: 0, reason: "Тот же ИНН" });
+      inn, projectType: null, events: 0, reason: "Тот же ИНН", signal: "" });
     const related: RelatedProjects = { organization: null, projects: [project("INV-0301"), project("INV-0302", "exported")],
-      nameMatches: [project("INV-0301"), project("INV-0300"), project("INV-0303")], events: [] };
+      nameMatches: [project("INV-0301"), project("INV-0300"), project("INV-0303")], events: [], organizationMatches: [] };
     expect(mergeOptions(card, related).map((option) => option.id)).toEqual(["INV-0301", "INV-0303"]);
     expect(mergeOptions(card, null)).toEqual([]);
     // Same name, another INN: the API refuses the merge, so the button is not offered; a card without an INN still is.
     const withInn = { ...card, inn: "0000001011" };
     const names: RelatedProjects = { organization: null, projects: [project("INV-0301", "new", "0000001011")],
-      nameMatches: [project("INV-0304", "new", "0000002029"), project("INV-0305")], events: [] };
+      nameMatches: [project("INV-0304", "new", "0000002029"), project("INV-0305")], events: [], organizationMatches: [] };
     expect(mergeOptions(withInn, names).map((option) => option.id)).toEqual(["INV-0301", "INV-0305"]);
   });
   it("normalises typed card numbers", () => {

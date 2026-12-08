@@ -7,6 +7,7 @@ import { Spinner } from "../components/ui";
 const QueuePage = lazy(() => import("../pages/QueuePage"));
 const SourcesPage = lazy(() => import("../pages/SourcesPage"));
 const WatchlistPage = lazy(() => import("../pages/WatchlistPage"));
+const CompaniesPage = lazy(() => import("../pages/CompaniesPage"));
 const MapPage = lazy(() => import("../pages/MapPage"));
 const AnalyticsPage = lazy(() => import("../pages/AnalyticsPage"));
 class ErrorBoundary extends Component<
@@ -54,6 +55,8 @@ export function App() {
               <Route element={<Shell />}>
                 <Route index element={<Navigate to="/queue" replace />} />
                 <Route path="queue" element={<QueuePage />} />
+                <Route path="companies" element={<CompaniesPage />} />
+                <Route path="companies/:id" element={<CompaniesPage />} />
                 <Route path="sources" element={<SourcesPage />} />
                 <Route path="watchlist" element={<WatchlistPage />} />
                 <Route path="map" element={<MapPage />} />

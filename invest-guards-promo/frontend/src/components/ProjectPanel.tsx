@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { Link } from "react-router-dom";
-import { Building2, GitMerge, History, Link2, Pencil, Scissors, Unlink } from "lucide-react";
+import { ArrowRight, Building2, GitMerge, History, Link2, Pencil, Scissors, Search, Unlink } from "lucide-react";
 import { useApp } from "../app/AppProvider";
 import {
   actorLabels,
@@ -8,6 +8,7 @@ import {
   projectStages,
   type Candidate,
   type Confidence,
+  type OrganizationSummary,
   type ProjectHistory,
   type RelatedEvent,
   type RelatedProjects,
@@ -25,6 +26,7 @@ import {
   stageReason,
   type ProjectForm,
 } from "../domain/projects";
+import { projectsLabel, signalsLabel } from "../domain/companies";
 import { track } from "../services/analytics";
 import { Spinner } from "./ui";
 
@@ -45,6 +47,88 @@ function when(iso: string) {
   return Number.isNaN(moment.getTime())
     ? iso
     : moment.toLocaleString("ru", { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" });
+}
+
+function companyFacts(company: OrganizationSummary) {
+  const parts = [`ИНН ${company.inn}`, signalsLabel(company.events)];
+  if (company.lastEventDate) parts.push(`последний ${dayLabel(company.lastEventDate)}`);
+  if (company.projects) parts.push(`уже ${projectsLabel(company.projects)} в очереди`);
+  return parts.join(" · ");
+}
+
+/** A card without an INN is not tied to a company: same-name companies from the sources are offered, and any can be
+ * found by name or INN. The analyst's pick sets the INN; the rules then check the company's waiting signals. */
+function CompanyPicker({ matches, busy, picking, onPick }: {
+  matches: OrganizationSummary[];
+  busy: boolean;
+  picking: boolean;
+  onPick: (company: OrganizationSummary, reason: string) => void;
+}) {
+  const { api } = useApp();
+  const [query, setQuery] = useState("");
+  const [found, setFound] = useState<OrganizationSummary[] | null>(null);
+  const [searching, setSearching] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  async function search(event: FormEvent) {
+    event.preventDefault();
+    if (!query.trim()) return;
+    setSearching(true);
+    setError(null);
+    try {
+      const page = await api.organizations({ q: query, limit: 6 });
+      setFound(page.items.filter((item) => item.inn));
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Поиск не удался. Повторите попытку.");
+    } finally {
+      setSearching(false);
+    }
+  }
+
+  const option = (company: OrganizationSummary, reason: string) => (
+    <li key={company.id} className="company-option">
+      <div>
+        <strong>{company.name}</strong>
+        <span className="table-secondary">{companyFacts(company)}</span>
+      </div>
+      <button className="button button-primary" disabled={busy} onClick={() => onPick(company, reason)}>
+        {picking && <Spinner />}Это она
+      </button>
+    </li>
+  );
+
+  return (
+    <div className="company-picker" role="region" aria-labelledby="company-picker-title">
+      <strong id="company-picker-title">
+        <Building2 size={16} aria-hidden="true" /> Проект не связан с компанией
+      </strong>
+      <p>
+        Без ИНН к проекту не подтягиваются вакансии, торги и заключения экспертизы этой компании. Выберите компанию: её сигналы
+        проверятся правилами и попадут в проект, если совпадает площадка.
+      </p>
+      {matches.length > 0 && (
+        <>
+          <span className="company-picker-label">Похоже на компанию из источников. Проверьте, что это она:</span>
+          <ul className="company-options">{matches.map((company) => option(company, "Выбрана аналитиком: совпало название"))}</ul>
+        </>
+      )}
+      <form className="company-search" onSubmit={(event) => void search(event)}>
+        <label htmlFor="company-search-input" className="sr-only">Найти компанию по названию или ИНН</label>
+        <input id="company-search-input" type="search" value={query} maxLength={200} placeholder="Найти по названию или ИНН"
+          onChange={(event) => setQuery(event.target.value)} />
+        <button className="button" type="submit" disabled={!query.trim() || searching}>
+          {searching ? <Spinner /> : <Search size={16} aria-hidden="true" />}Найти
+        </button>
+      </form>
+      {error && <p className="inline-error" role="alert">{error}</p>}
+      {found &&
+        (found.length ? (
+          <ul className="company-options">{found.map((company) => option(company, "Выбрана аналитиком через поиск"))}</ul>
+        ) : (
+          <p className="helper">В источниках такой компании нет. ИНН можно указать вручную в «Изменить сведения о проекте».</p>
+        ))}
+    </div>
+  );
 }
 
 /** The card as an investment project: organisation, site, events with confidence, the analyst's decisions, history. */
@@ -129,6 +213,13 @@ export function ProjectPanel({ candidate }: { candidate: Candidate }) {
     if (await run("edit", () => api.updateProject(candidate.id, patch), "Сведения о проекте сохранены")) setForm(null);
   }
 
+  async function pickCompany(company: OrganizationSummary, why: string) {
+    if (!company.inn) return;
+    const inn = company.inn;
+    await run("inn", () => api.updateProject(candidate.id, { inn, reason: why }),
+      `Проект связан с компанией ${company.name}. Её сигналы проверятся правилами в течение пары минут.`);
+  }
+
   async function split() {
     if (!plan.request) return;
     const request = plan.request;
@@ -168,17 +259,24 @@ export function ProjectPanel({ candidate }: { candidate: Candidate }) {
           {error ?? loadError}
         </div>
       )}
+      {!candidate.inn && related && (
+        <CompanyPicker matches={related.organizationMatches} busy={busy} picking={pending === "inn"}
+          onPick={(company, why) => void pickCompany(company, why)} />
+      )}
       <dl className="project-facts">
         <div>
           <dt>Организация</dt>
           <dd>
             {organization ? (
               <>
-                {organization.name}
+                <Link to={`/companies/${organization.id}`}>{organization.name}</Link>
                 <span className="table-secondary">
                   ИНН {organization.inn ?? "—"}
                   {organization.ogrn ? ` · ОГРН ${organization.ogrn}` : ""}
                 </span>
+                <Link className="company-more" to={`/companies/${organization.id}`}>
+                  Все проекты и сигналы компании <ArrowRight size={14} aria-hidden="true" />
+                </Link>
               </>
             ) : candidate.inn ? (
               <>ИНН {candidate.inn}</>

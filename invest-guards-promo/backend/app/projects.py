@@ -741,4 +741,6 @@ def related(db, candidate_id):
             reason = f'Событие организации, уже связано с {", ".join(elsewhere)}: при связи здесь связь правил оттуда снимается'
         items.append({'event': out, 'match': match, 'reason': reason})
     return {'organization': organizations.brief(org), 'projects': organizations.card_briefs(db, projects, reasons),
-            'nameMatches': organizations.card_briefs(db, name_matches, name_reasons), 'events': items}
+            'nameMatches': organizations.card_briefs(db, name_matches, name_reasons), 'events': items,
+            # No INN yet: companies from the sources with the same name, for the analyst to pick.
+            'organizationMatches': [] if inn else organizations.name_matches(db, payload.get('company', ''))}

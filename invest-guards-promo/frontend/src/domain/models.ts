@@ -637,6 +637,26 @@ export const organizationBriefSchema = z.object({
   name: z.string(),
 });
 export type OrganizationBrief = z.infer<typeof organizationBriefSchema>;
+export const organizationSummarySchema = organizationBriefSchema.extend({
+  projects: z.number().default(0),
+  events: z.number().default(0),
+  lastEventDate: z.string().nullable().default(null),
+});
+export type OrganizationSummary = z.infer<typeof organizationSummarySchema>;
+export const organizationPageSchema = z.object({
+  items: organizationSummarySchema.array(),
+  total: z.number(),
+  limit: z.number(),
+  offset: z.number(),
+});
+export type OrganizationPage = z.infer<typeof organizationPageSchema>;
+export interface OrganizationFilters {
+  q?: string;
+  inn?: string;
+  withProjects?: boolean;
+  limit?: number;
+  offset?: number;
+}
 export const historyEntrySchema = z.object({
   id: z.number(),
   cardId: z.string(),
@@ -700,6 +720,7 @@ export const projectBriefSchema = z.object({
   projectType: z.string().nullable().default(null),
   events: z.number().default(0),
   reason: z.string().default(""),
+  signal: z.string().default(""),
 });
 export type ProjectBrief = z.infer<typeof projectBriefSchema>;
 export const relatedEventSchema = z.object({
@@ -713,8 +734,32 @@ export const relatedProjectsSchema = z.object({
   projects: projectBriefSchema.array().default([]),
   nameMatches: projectBriefSchema.array().default([]),
   events: relatedEventSchema.array().default([]),
+  /** Card without an INN: companies from the sources with the same name, for the analyst to pick. */
+  organizationMatches: organizationSummarySchema.array().default([]),
 });
 export type RelatedProjects = z.infer<typeof relatedProjectsSchema>;
+/** A legal entity with all its projects (cards) and the events the sources brought about it. */
+export const organizationDetailSchema = organizationBriefSchema.extend({
+  names: z.string().array().default([]),
+  identifiers: z.array(z.object({
+    scheme: z.string(),
+    value: z.string(),
+    verified: z.boolean(),
+    source: z.string().nullable().default(null),
+    note: z.string().nullable().default(null),
+  })).default([]),
+  relations: z.array(z.object({
+    id: z.number(),
+    kind: z.string(),
+    label: z.string(),
+    organization: organizationBriefSchema,
+    note: z.string().nullable().default(null),
+  })).default([]),
+  projects: projectBriefSchema.array().default([]),
+  events: z.number().default(0),
+  lastEventDate: z.string().nullable().default(null),
+});
+export type OrganizationDetail = z.infer<typeof organizationDetailSchema>;
 export const splitResultSchema = z.object({ source: candidateSchema, target: candidateSchema });
 export interface ProjectPatch {
   city?: string;

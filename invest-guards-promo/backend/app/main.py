@@ -367,8 +367,9 @@ def create_app(database_url=None, llm_transport=None, fetch_transport=None, llm_
              description='Юрлица из событий и карточек: ИНН, ОГРН, число проектов и событий. q — часть названия или ИНН.')
     def organization_list(q: str | None = Query(None, max_length=200), inn: str | None = Query(None, pattern=r'^(\d{10}|\d{12})$'),
                           limit: int = Query(50, ge=1, le=200), offset: int = Query(0, ge=0, le=1_000_000),
+                          withProjects: bool = Query(False, description='Только организации с проектами в очереди.'),
                           db: Session = Depends(session)):
-        return organizations.list_organizations(db, q, inn, limit, offset)
+        return organizations.list_organizations(db, q, inn, limit, offset, withProjects)
 
     @app.get('/api/organizations/{organization_id}', response_model=OrganizationDetail)
     def organization_detail(organization_id: int = Path(ge=1, le=2 ** 63 - 1), db: Session = Depends(session)):
@@ -382,9 +383,12 @@ def create_app(database_url=None, llm_transport=None, fetch_transport=None, llm_
 
     @app.get('/api/organizations/{organization_id}/events', response_model=EventPage)
     def organization_events(organization_id: int = Path(ge=1, le=2 ** 63 - 1), limit: int = Query(50, ge=1, le=200),
-                            offset: int = Query(0, ge=0, le=1_000_000), db: Session = Depends(session)):
+                            offset: int = Query(0, ge=0, le=1_000_000),
+                            vacancies: bool = Query(True, description='false — без отдельных вакансий, уже учтённых в сигналах найма.'),
+                            db: Session = Depends(session)):
         organizations.get(db, organization_id)
-        return events.list_events(db, limit=limit, offset=offset, organization=organization_id)
+        return events.list_events(db, limit=limit, offset=offset, organization=organization_id,
+                                  skip_processing=() if vacancies else ('aggregated',))
 
     @app.post('/api/organizations/{organization_id}/identifiers', response_model=OrganizationDetail,
               description='Аналитик подтверждает ОГРН или ID организации в источнике (scheme — id источника). '

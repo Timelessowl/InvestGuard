@@ -1,14 +1,15 @@
 import { z } from "zod";
 import {
   candidateSchema, chatReplySchema, collectResultSchema, constructionProjectDetailSchema, constructionProjectPageSchema,
-  documentSchema, eventDetailSchema, eventPageSchema, eventSchema, eventTypeSchema, importBatchDetailSchema,
+  documentSchema, eventDetailSchema, organizationDetailSchema, organizationPageSchema, eventPageSchema, eventSchema, eventTypeSchema, importBatchDetailSchema,
   importBatchSchema, importTemplatesSchema, landLotDetailSchema, landLotPageSchema, landReferenceSchema, newSignalSchema,
   processResultSchema, projectHistorySchema, relatedProjectsSchema, sourceCheckSchema, sourceRunSchema, splitResultSchema,
   stateSchema, watchlistImportReportSchema, watchlistOverviewSchema,
   type Candidate, type ChatMessage, type ChatReply, type CollectResult, type CollectedDocument, type ConstructionFilters,
   type ConstructionProjectDetail, type ConstructionProjectPage, type DocumentStage, type EventFilters, type EventPage,
   type EventType, type ImportBatch, type ImportBatchDetail, type ImportTemplates, type LandLotDetail, type LandLotFilters,
-  type LandLotPage, type LandReference, type NewSignal, type ProcessResult, type ProjectHistory, type ProjectPatch,
+  type LandLotPage, type LandReference, type NewSignal, type OrganizationDetail, type OrganizationFilters,
+  type OrganizationPage, type ProcessResult, type ProjectHistory, type ProjectPatch,
   type RelatedProjects, type SourceCheck, type SourceEvent, type SourceEventDetail, type SourceRun, type SplitRequest,
   type WatchlistImportReport, type WatchlistOverview, type WorkspaceState,
 } from "../domain/models";
@@ -45,6 +46,11 @@ export interface InvestmentRepository {
   split(id: string, request: SplitRequest): Promise<{ source: Candidate; target: Candidate }>;
   linkEvent(eventId: number, candidateId: string, options?: { reason?: string; sameOrganization?: boolean }): Promise<Candidate>;
   unlinkEvent(eventId: number, candidateId: string, reason?: string): Promise<Candidate>;
+  /** Companies (legal entities by INN) with the number of projects and events. */
+  organizations(filters?: OrganizationFilters): Promise<OrganizationPage>;
+  organization(id: number): Promise<OrganizationDetail>;
+  /** Without vacancies (vacancies: false): only the signals, the single vacancies are counted in the hiring signals. */
+  organizationEvents(id: number, offset?: number, vacancies?: boolean): Promise<EventPage>;
 
   /** Import templates with required fields by event type, and the file limits. */
   importTemplates(): Promise<ImportTemplates>;
@@ -155,6 +161,15 @@ export class HttpInvestmentRepository implements InvestmentRepository {
   related(id: string) {
     return this.request(`/candidates/${encodeURIComponent(id)}/related`, relatedProjectsSchema);
   }
+  organizations(filters: OrganizationFilters = {}) {
+    return this.request(`/organizations${organizationQuery(filters)}`, organizationPageSchema);
+  }
+  organization(id: number) {
+    return this.request(`/organizations/${encodeURIComponent(String(id))}`, organizationDetailSchema);
+  }
+  organizationEvents(id: number, offset = 0, vacancies = true) {
+    return this.request(`/organizations/${encodeURIComponent(String(id))}/events?limit=50&offset=${offset}&vacancies=${vacancies}`, eventPageSchema);
+  }
   updateProject(id: string, patch: ProjectPatch) {
     return this.request(`/candidates/${encodeURIComponent(id)}/project`, candidateSchema, "PATCH", patch);
   }
@@ -255,6 +270,18 @@ export function constructionQuery(filters: ConstructionFilters) {
   const values: Record<string, string | number | boolean | undefined> = {
     class: filters.objectClass, result: filters.result, municipality: filters.municipality, q: filters.q?.trim(),
     scored: filters.scored, inn: filters.inn, repeat: filters.repeat, limit: filters.limit, offset: filters.offset,
+  };
+  for (const [key, value] of Object.entries(values)) {
+    if (value !== undefined && value !== "") params.set(key, String(value));
+  }
+  const query = params.toString();
+  return query ? `?${query}` : "";
+}
+
+export function organizationQuery(filters: OrganizationFilters) {
+  const params = new URLSearchParams();
+  const values: Record<string, string | number | boolean | undefined> = {
+    q: filters.q?.trim(), inn: filters.inn, withProjects: filters.withProjects || undefined, limit: filters.limit, offset: filters.offset,
   };
   for (const [key, value] of Object.entries(values)) {
     if (value !== undefined && value !== "") params.set(key, String(value));

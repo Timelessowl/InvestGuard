@@ -19,6 +19,8 @@ from .vacancies import SIGNAL_SOURCE
 log = logging.getLogger(__name__)
 RESERVED = {'inn', 'ogrn'}
 MAX_NAMES = 30
+NAME_MATCHES = 5
+NAME_SCAN = 500  # organisations whose name contains the longest word, checked by name_key
 CONFLICT_NOTE = 'Значение пришло с разными ИНН: сопоставление отключено до решения аналитика'
 # (kind, seen from the organisation that holds the row) -> label; the other side sees the inverse.
 RELATION_LABELS = {('group', True): 'Одна группа компаний', ('group', False): 'Одна группа компаний',
@@ -161,7 +163,8 @@ def card_briefs(db, records, reasons):
         project = payload.get('project') or {}
         result.append({'id': payload.get('id') or f'INV-{record.number:04d}', 'company': payload.get('company', ''),
                        'city': payload.get('city', ''), 'stage': payload.get('stage', ''), 'status': payload.get('status', 'new'),
-                       'inn': payload.get('inn'), 'projectType': project.get('projectType'), 'events': counts.get(record.number, 0),
+                       'inn': payload.get('inn'), 'projectType': project.get('projectType'), 'signal': payload.get('signal', ''),
+                       'events': counts.get(record.number, 0),
                        'reason': reasons.get(record.number, '')})
     return result
 
@@ -176,7 +179,27 @@ def events_condition(record):
         EventRecord.organization_id == record.id
 
 
-def list_organizations(db, query=None, inn=None, limit=50, offset=0):
+def counters():
+    """Active cards, events and the last event date of an organisation, as correlated subqueries."""
+    projects = (select(func.count()).select_from(CandidateRecord)
+                .where(CandidateRecord.inn_key == OrganizationRecord.inn, CandidateRecord.merged_into.is_(None))
+                .correlate(OrganizationRecord).scalar_subquery())
+    own = or_(EventRecord.organization_id == OrganizationRecord.id, EventRecord.inn == OrganizationRecord.inn)
+    events = select(func.count()).select_from(EventRecord).where(own).correlate(OrganizationRecord).scalar_subquery()
+    last = select(func.max(EventRecord.event_date)).where(own).correlate(OrganizationRecord).scalar_subquery()
+    return projects, events, last
+
+
+def summaries(db, conditions, limit, offset):
+    projects, events, last = counters()
+    rows = db.execute(select(OrganizationRecord, projects.label('projects'), events.label('events'), last.label('last'))
+                      .where(*conditions).order_by(projects.desc(), events.desc(), OrganizationRecord.name, OrganizationRecord.id)
+                      .limit(limit).offset(offset)).all()
+    return [{**brief(record), 'projects': count, 'events': total_events, 'lastEventDate': day.isoformat() if day else None}
+            for record, count, total_events, day in rows]
+
+
+def list_organizations(db, query=None, inn=None, limit=50, offset=0, with_projects=False):
     conditions = []
     if inn:
         conditions.append(OrganizationRecord.inn == inn)
@@ -188,19 +211,33 @@ def list_organizations(db, query=None, inn=None, limit=50, offset=0):
         if query.strip().isdigit():
             options.append(OrganizationRecord.inn.like(query.strip() + '%'))
         conditions.append(or_(*options))
-    projects = (select(func.count()).select_from(CandidateRecord)
-                .where(CandidateRecord.inn_key == OrganizationRecord.inn, CandidateRecord.merged_into.is_(None))
-                .correlate(OrganizationRecord).scalar_subquery())
-    events = (select(func.count()).select_from(EventRecord)
-              .where(or_(EventRecord.organization_id == OrganizationRecord.id, EventRecord.inn == OrganizationRecord.inn))
-              .correlate(OrganizationRecord).scalar_subquery())
+    if with_projects:
+        conditions.append(counters()[0] > 0)
     limit = max(1, min(limit, 200))
     total = db.scalar(select(func.count()).select_from(OrganizationRecord).where(*conditions))
-    rows = db.execute(select(OrganizationRecord, projects.label('projects'), events.label('events')).where(*conditions)
-                      .order_by(projects.desc(), events.desc(), OrganizationRecord.name, OrganizationRecord.id)
-                      .limit(limit).offset(offset)).all()
-    return {'items': [{**brief(record), 'projects': count, 'events': total_events} for record, count, total_events in rows],
-            'total': total, 'limit': limit, 'offset': offset}
+    return {'items': summaries(db, conditions, limit, offset), 'total': total, 'limit': limit, 'offset': offset}
+
+
+def name_matches(db, name, limit=NAME_MATCHES):
+    """Organisations with an INN whose name or a name variant equals the card's company after normalisation
+    (watchlist.name_key, no fuzzy matching). Only offered to the analyst: the rules never link by name."""
+    from .events import escape_like, folded
+    from .watchlist import name_key
+    key = name_key(name)
+    words = sorted((w for w in key.split() if len(w) >= 3), key=len, reverse=True)
+    if not words:
+        return []
+    pattern = escape_like(words[0])
+    aliases = select(OrganizationNameRecord.organization_id).where(folded(OrganizationNameRecord.name).like(pattern))
+    scanned = list(db.scalars(select(OrganizationRecord).where(
+        OrganizationRecord.inn.is_not(None), or_(folded(OrganizationRecord.name).like(pattern), OrganizationRecord.id.in_(aliases)))
+        .order_by(OrganizationRecord.id).limit(NAME_SCAN)))
+    names = {}
+    for organization_id, variant in db.execute(select(OrganizationNameRecord.organization_id, OrganizationNameRecord.name)
+                                               .where(OrganizationNameRecord.organization_id.in_([r.id for r in scanned] or [0]))):
+        names.setdefault(organization_id, []).append(variant)
+    found = [r.id for r in scanned if any(name_key(n) == key for n in [r.name, *names.get(r.id, [])])]
+    return summaries(db, [OrganizationRecord.id.in_(found)], limit, 0) if found else []
 
 
 def relations(db, record):

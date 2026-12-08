@@ -845,6 +845,7 @@ class ProjectBrief(BaseModel):
     projectType: str | None
     events: int
     reason: str
+    signal: str = ''  # the card's headline: what the project is about
 
 
 class RelatedEvent(BaseModel):
@@ -858,6 +859,7 @@ class RelatedProjects(BaseModel):
     projects: list[ProjectBrief]
     nameMatches: list[ProjectBrief]
     events: list[RelatedEvent]
+    organizationMatches: list['OrganizationSummary'] = []
 
 
 class OrganizationIdentifier(BaseModel):
@@ -879,6 +881,7 @@ class OrganizationRelation(BaseModel):
 class OrganizationSummary(OrganizationBrief):
     projects: int
     events: int
+    lastEventDate: str | None = None
 
 
 class OrganizationDetail(OrganizationBrief):
@@ -1015,3 +1018,4 @@ class ExportResult(BaseModel):
 
 Candidate.model_rebuild()
 CandidateView.model_rebuild()
+RelatedProjects.model_rebuild()

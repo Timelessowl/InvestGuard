@@ -466,7 +466,7 @@ def test_old_cards_have_history_and_related(env):
     assert project['organization'] is None and project['changes'] == [] and project['firstEvent']['kind'] in ('document', 'manual')
     assert len(project['timeline']) == len(card['evidence'])
     related = api.get('/api/candidates/INV-0254/related').json()
-    assert related == {'organization': None, 'projects': [], 'nameMatches': [], 'events': []}
+    assert related == {'organization': None, 'projects': [], 'nameMatches': [], 'events': [], 'organizationMatches': []}
     assert api.get('/api/candidates/INV-9999/history').status_code == 404
     assert api.patch('/api/candidates/INV-0254/project', json={'reason': 'нет изменений'}).status_code == 422
     assert api.patch('/api/candidates/INV-0254/project', json={'cadastralNumbers': ['не номер']}).status_code == 422
@@ -623,6 +623,35 @@ def test_detached_event_stays_in_review_until_another_card(env):
     second = api.post(f'/api/events/{by_title(api)["Участок под второй цех"]["id"]}/review', json={'action': 'new_card'}).json()['links'][0]['id']
     assert link(api)['woken'] == 1
     assert by_title(api)['Заявка на 2 МВт']['candidates'] == [{'id': second, 'confidence': 'probable'}], 'never back to the vetoed card'
+
+
+
+def test_card_without_inn_offers_same_name_companies(env):
+    """A news card has no INN: companies from the sources with the same name are offered, never linked by name. The
+    analyst's pick ties the card to the company, and its waiting events join the project by the usual rules."""
+    api, sessions, _ = env
+    inn, other = make_inn('000001201'), make_inn('000001202')
+    push(sessions, 'rosseti', item('engineering_connection', 'Заявка на 3 МВт', inn, 'Ревда'))
+    push(sessions, 'rosseti', item('engineering_connection', 'Заявка соседа', other, 'Ревда', company='ООО «Тестовый завод-2»'))
+    link(api)
+    assert by_title(api)['Заявка на 3 МВт']['processingStatus'] == 'waiting'
+    set_card(sessions, 'INV-0254', company='Тестовый завод')
+    offered = api.get('/api/candidates/INV-0254/related').json()['organizationMatches']
+    assert [(o['inn'], o['projects'], o['events']) for o in offered] == [(inn, 0, 1)]
+    assert offered[0]['lastEventDate'] == (TODAY - timedelta(days=5)).isoformat()
+    assert by_title(api)['Заявка на 3 МВт']['candidates'] == [], 'a name match alone links nothing'
+    assert api.patch('/api/candidates/INV-0254/project', json={'inn': inn, 'reason': 'Совпало название'}).status_code == 200
+    assert link(api)['woken'] == 1
+    assert by_title(api)['Заявка на 3 МВт']['candidates'] == [{'id': 'INV-0254', 'confidence': 'confirmed'}]
+    related = api.get('/api/candidates/INV-0254/related').json()
+    assert related['organization']['inn'] == inn and related['organizationMatches'] == []
+    listed = api.get('/api/organizations', params={'withProjects': 'true'}).json()
+    assert inn in {o['inn'] for o in listed['items']} and other not in {o['inn'] for o in listed['items']}
+    assert all(o['projects'] > 0 for o in listed['items']) and listed['total'] == len(listed['items'])
+    company = next(o for o in listed['items'] if o['inn'] == inn)
+    detail = api.get(f"/api/organizations/{company['id']}").json()
+    assert [(p['id'], p['signal']) for p in detail['projects']] == [('INV-0254', api.get('/api/candidates/INV-0254').json()['signal'])]
+    assert api.get(f"/api/organizations/{company['id']}/events", params={'vacancies': 'false'}).json()['total'] == 1
 
 
 def test_identifier_that_lost_trust_releases_events(env):

@@ -1,5 +1,5 @@
 import { useDeferredValue } from "react";
-import { useSearchParams } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import {
   ArrowDownUp,
   ArrowUpRight,
@@ -22,6 +22,7 @@ import {
 } from "../domain/selectors";
 import { StatCard, StatusBadge, WatchlistChip } from "../components/ui";
 import { CandidateDialog } from "../components/CandidateDialog";
+import { companyLink, projectsByInn, projectsLabel } from "../domain/companies";
 import { track } from "../services/analytics";
 
 function Score({ value }: { value: number }) {
@@ -73,6 +74,7 @@ export default function QueuePage() {
     watchlist: watchlistOnly,
   });
   const metrics = queueMetrics(candidates);
+  const byInn = projectsByInn(candidates);
   const selected = candidates.find(
     (candidate) => candidate.id === params.get("case"),
   );
@@ -324,6 +326,17 @@ export default function QueuePage() {
                             <span className="table-secondary">
                               {candidate.city} · {candidate.sector}
                             </span>
+                            {candidate.inn && (byInn.get(candidate.inn)?.length ?? 0) > 1 && (
+                              <Link
+                                className="company-chip"
+                                to={companyLink(candidate.inn)}
+                                onClick={(event) => event.stopPropagation()}
+                                title="Открыть компанию: все её проекты и сигналы"
+                              >
+                                <Building2 size={11} aria-hidden="true" />
+                                У компании {projectsLabel(byInn.get(candidate.inn)?.length ?? 0)}
+                              </Link>
+                            )}
                             <WatchlistChip mark={candidate.watchlist} />
                             <span className="case-id">
                               {candidate.id} <OriginChip candidate={candidate} /> <RiskDot candidate={candidate} />

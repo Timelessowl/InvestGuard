@@ -236,7 +236,7 @@ def listed(db, records):
 
 
 def list_events(db, types=None, inn=None, company=None, municipality=None, source=None, processing=None, candidate=None,
-                date_from=None, date_to=None, limit=50, offset=0, watchlist=None, organization=None):
+                date_from=None, date_to=None, limit=50, offset=0, watchlist=None, organization=None, skip_processing=()):
     conditions = []
     if types:
         conditions.append(EventRecord.event_type.in_(types))
@@ -253,6 +253,8 @@ def list_events(db, types=None, inn=None, company=None, municipality=None, sourc
         conditions.append(EventRecord.source_id == source)
     if processing:
         conditions.append(EventRecord.processing_status == processing)
+    if skip_processing:
+        conditions.append(EventRecord.processing_status.not_in(list(skip_processing)))
     if candidate:
         linked = select(CandidateEventRecord.event_id).where(CandidateEventRecord.candidate_number == candidate_number(candidate))
         conditions.append(EventRecord.id.in_(linked))

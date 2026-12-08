@@ -6,7 +6,10 @@ import {
   FileCheck2,
   ShieldCheck,
   CircleAlert,
+  Building2,
+  ArrowRight,
 } from "lucide-react";
+import { Link } from "react-router-dom";
 import {
   owners,
   nextActions,
@@ -18,6 +21,7 @@ import { cardProps, secondsSince, track } from "../services/analytics";
 import { BarChart, CloseButton, Modal, Spinner, StatusBadge, WatchlistChip } from "./ui";
 import { RiskBadge, RiskPanel } from "./RiskPanel";
 import { ProjectPanel } from "./ProjectPanel";
+import { companyLink, projectsByInn, projectsLabel } from "../domain/companies";
 
 function Excerpt({ text, highlights }: { text: string; highlights: string[] }) {
   // Render untrusted excerpts as React text; mark only known text segments, never HTML.
@@ -56,7 +60,9 @@ export function CandidateDialog({
   candidate: Candidate;
   onClose: () => void;
 }) {
-  const { api, mutate, busy, notify } = useApp();
+  const { api, mutate, busy, notify, candidates } = useApp();
+  // Other cards of the same legal entity: the company's other projects.
+  const siblings = candidate.inn ? (projectsByInn(candidates).get(candidate.inn)?.length ?? 1) - 1 : 0;
   const [rejectConfirm, setRejectConfirm] = useState(false);
   const [pending, setPending] = useState<string | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
@@ -135,6 +141,20 @@ export function CandidateDialog({
           <p>
             {candidate.sector} · {candidate.city}
           </p>
+          {candidate.inn ? (
+            <Link className="company-line" to={companyLink(candidate.inn)}>
+              <Building2 size={15} aria-hidden="true" />
+              Проект компании · ИНН {candidate.inn}
+              {siblings > 0 ? ` · у неё ещё ${projectsLabel(siblings)}` : ""}
+              <ArrowRight size={14} aria-hidden="true" />
+            </Link>
+          ) : (
+            <button className="company-line company-line-missing" type="button"
+              onClick={() => document.getElementById("project-title")?.scrollIntoView({ behavior: "smooth", block: "start" })}>
+              <Building2 size={15} aria-hidden="true" />
+              Компания не определена: выберите её в блоке «Инвестиционный проект»
+            </button>
+          )}
           <span className="inline-actions">
             <StatusBadge status={candidate.status} />
             {candidate.risk && <RiskBadge verdict={candidate.risk.verdict} />}
