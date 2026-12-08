@@ -2,17 +2,24 @@
 Synthetic organisations only: INNs and OGRNs with region code 00, which real companies never have; no real names."""
 import csv
 import io
-from datetime import date, timedelta
+import re
+from datetime import date, datetime, timedelta
 
+import httpx
 from sqlalchemy import select
 
 from app import construction, imports
 from app.construction import ENTREPRENEUR_MARK, PERSON_MARK, Org, parse_org
 from app.database import ConstructionConclusionRecord, ConstructionEventRecord, ConstructionProjectRecord, EventRecord, ImportRowRecord
 from app.imports import EXAMPLE_ERROR, load_config, template_csv
+from app.database import SyncStateRecord
 from app.linking import link_pending_events
+from app.sources import base as source_base, egrz as egrz_source
+from app.sources.runner import sync_source
+from conftest import api_client
 from fakes import make_inn, set_card
 from test_imports import confirm, make_inn12, make_ogrn, make_ogrnip, titles, upload
+from test_source_runner import make_api
 
 INN = make_inn('000000301')
 OGRN = make_ogrn('102000000301')
@@ -319,7 +326,7 @@ def test_import_creates_events_and_projects(client):
     source = next(s for s in api.get('/api/sources').json() if s['id'] == 'egrz')
     assert source['construction'] == {'projects': 2, 'conclusions': 2, 'positive': 2, 'negative': 0, 'repeats': 0, 'residential': 1,
                                       'withInn': 2}
-    assert source['kind'] == 'import' and 'подтверждения доступа' in source['access']
+    assert source['kind'] == 'egrz' and source['acceptsFiles'] is True and 'через импорт' in source['access']
     assert api.get('/api/construction-projects/999999').status_code == 404
 
 
@@ -483,3 +490,106 @@ def test_file_errors(client):
     # The template downloaded as it is becomes no events.
     batch = upload(api, template_csv('egrz').encode('utf-8'), source='egrz').json()
     assert batch['validRows'] == 0 and batch['rows'][0]['errors'] == [EXAMPLE_ERROR]
+
+
+# ---------------------------------------------------------------- collection from the register's open data
+
+TODAY = date(2026, 12, 8)
+API = 'https://open-api.egrz.ru/api/PublicRegistrationBook'
+PERIOD_RE = re.compile(r"^date\(ExpertiseDate\) ge (\S+) and date\(ExpertiseDate\) le (\S+) and SubjectRfCode eq '66'$")
+
+
+class FakeRegister:
+    """open-api.egrz.ru: the export of the rows put in the register between two days (the date cell of a row) and the
+    count of the search. It filters by the days only, so a row of another region shows that the import checks run."""
+
+    def __init__(self, *rows):
+        self.rows, self.periods, self.fail, self.body = list(rows), [], [], None
+
+    def __call__(self, request):
+        if self.fail:
+            return httpx.Response(self.fail.pop(0), text='busy')
+        query = request.url.params.get('$filter', '')
+        if request.url.path.endswith('/PublicRegistrationBook'):
+            return httpx.Response(200, json={'@odata.count': len(self.rows), 'value': []})
+        assert request.url.path.endswith('/PublicRegistrationBook/openDataFile') and request.url.params.get('$orderby') == 'ExpertiseDate'
+        first, last = (date.fromisoformat(value) for value in PERIOD_RE.match(query).groups())
+        self.periods.append((first, last))
+        if self.body is not None:
+            return httpx.Response(200, content=self.body, headers={'Content-Type': 'text/html'})
+        rows = [cells for cells in self.rows if first <= datetime.strptime(cells[27], '%d.%m.%Y').date() <= last]
+        return httpx.Response(200, content=export(rows), headers={'Content-Type': 'text/csv'})
+
+
+def collect(api):
+    with api.app.state.sessions() as db:
+        return sync_source(db, 'egrz', api.app.state.http)
+
+
+def day(offset):
+    return TODAY - timedelta(days=offset)
+
+
+def test_collection_reads_new_records_daily_and_shares_dedup_with_import(database_url, monkeypatch):
+    waits, today = [], [TODAY]
+    monkeypatch.setattr(source_base, 'pause', waits.append)
+    monkeypatch.setattr(egrz_source, 'clock', lambda: today[0])
+    monkeypatch.setenv('EGRZ_START_DAYS', '40')
+    factory = portal_row(issued=day(21))
+    other_region = portal_row(number='74-2-1-3-000120-2026', issued=day(11), region='Челябинская область - 74', code='74',
+                              address='Челябинская область, г. Копейск, ул. Заводская, 1')
+    old = portal_row(number='66-2-1-3-000090-2026', issued=day(101))
+    fake = FakeRegister(factory, other_region, old)
+    with api_client(make_api(database_url, fake)) as api:
+        source = next(s for s in api.get('/api/sources').json() if s['id'] == 'egrz')
+        assert source['connection'] == 'ready' and source['acceptsFiles'] and source['schedule']
+        first = collect(api)
+        # The first run reads start_days back in parts of a month, with a pause between the files.
+        assert fake.periods == [(day(39), day(9)), (day(8), TODAY)] and waits == [5]
+        assert first['status'] == 'ok' and first['inserted'] == 1 and first['rejected'] == 1, 'the other region is dropped'
+        assert kinds(api) == ['construction_project_registered', 'project_expertise']
+        assert [p['objectName'] for p in api.get('/api/construction-projects').json()['items']] == ['Производственный корпус № 2']
+        with api.app.state.sessions() as db:
+            assert db.get(SyncStateRecord, 'egrz').sync_cursor == {'through': TODAY.isoformat()}
+        # Next day: the window of the last 30 days is read again, a repeat conclusion on the same object comes in.
+        today[0] = TODAY + timedelta(days=1)
+        fake.periods.clear()
+        repeat = portal_row(number='66-2-1-3-000130-2026', issued=TODAY, technical_error='')
+        fake.rows.append(repeat)
+        second = collect(api)
+        assert fake.periods == [(day(30), TODAY), (TODAY + timedelta(days=1), TODAY + timedelta(days=1))]
+        assert second['status'] == 'ok' and second['inserted'] == 1 and second['unchanged'] == 1
+        assert kinds(api) == ['construction_project_registered', 'project_expertise', 'project_expertise', 'project_expertise_repeat']
+        # The manual import of the same export finds the collected records.
+        batch = upload(api, export([factory, repeat]), source='egrz', filename='egrz.csv').json()
+        assert batch['duplicateRows'] == 2 and batch['validRows'] == 0
+        assert collect(api)['inserted'] == 0 and len(egrz_events(api)) == 4
+
+
+def test_collection_errors_check_and_switch(database_url, monkeypatch):
+    monkeypatch.setattr(source_base, 'pause', lambda seconds: None)
+    monkeypatch.setattr(egrz_source, 'clock', lambda: TODAY)
+    monkeypatch.setenv('EGRZ_START_DAYS', '10')
+    fake = FakeRegister(portal_row(issued=day(3)))
+    with api_client(make_api(database_url, fake)) as api:
+        fake.fail = [503, 503, 503]
+        failed = collect(api)
+        assert failed['status'] == 'error' and failed['error'] == 'HTTP 503' and failed['retries'] == 2
+        check = api.post('/api/sources/egrz/check').json()
+        assert check['ok'] is True and check['message'] == 'Реестр доступен: заключений по субъекту 66 — 1.'
+        # A page instead of the export (the service changed) is an error of the run, nothing is loaded.
+        fake.body = '<html><body>Технические работы</body></html>'.encode()
+        broken = collect(api)
+        assert broken['status'] == 'error' and 'не разобрана' in broken['error'] and egrz_events(api) == []
+        fake.body = None
+        assert collect(api)['inserted'] == 1
+        # A day without records is an empty file, not an error.
+        fake.rows.clear()
+        assert collect(api)['status'] == 'ok'
+        monkeypatch.setenv('EGRZ_AUTO_COLLECT', '0')
+        requests = len(fake.periods)
+        assert collect(api)['status'] == 'skipped' and len(fake.periods) == requests
+        source = next(s for s in api.get('/api/sources').json() if s['id'] == 'egrz')
+        assert source['connection'] == 'manual_only' and source['acceptsFiles'] is True
+        batch = upload(api, export([portal_row(number='66-2-1-3-000140-2026', issued=day(2))]), source='egrz', filename='egrz.csv').json()
+        assert batch['validRows'] == 1

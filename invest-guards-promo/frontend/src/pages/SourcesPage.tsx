@@ -282,6 +282,12 @@ export default function SourcesPage() {
                         {collecting === source.id ? <Spinner /> : <RotateCw size={16} aria-hidden="true" />}
                         Собрать сейчас
                       </button>
+                      {source.acceptsFiles && (
+                        <button className="button button-small" disabled={busy} onClick={() => setImportTarget({ id: source.id })}>
+                          <FileUp size={16} aria-hidden="true" />
+                          Загрузить CSV
+                        </button>
+                      )}
                     </>
                   )}
                 </div>

@@ -43,6 +43,14 @@ x-backend-env: &backend-env
   TORGI_MAX_REQUESTS: ${TORGI_MAX_REQUESTS:-30}
   TORGI_START_DAYS: ${TORGI_START_DAYS:-7}
   TORGI_TIMEOUT_SECONDS: ${TORGI_TIMEOUT_SECONDS:-60}
+  EGRZ_AUTO_COLLECT: ${EGRZ_AUTO_COLLECT:-1}
+  EGRZ_BASE_URL: ${EGRZ_BASE_URL:-https://open-api.egrz.ru/api/PublicRegistrationBook}
+  EGRZ_REGION_CODE: ${EGRZ_REGION_CODE:-66}
+  EGRZ_START_DAYS: ${EGRZ_START_DAYS:-180}
+  EGRZ_WINDOW_DAYS: ${EGRZ_WINDOW_DAYS:-30}
+  EGRZ_CHUNK_DAYS: ${EGRZ_CHUNK_DAYS:-31}
+  EGRZ_REQUEST_DELAY_SECONDS: ${EGRZ_REQUEST_DELAY_SECONDS:-5}
+  EGRZ_TIMEOUT_SECONDS: ${EGRZ_TIMEOUT_SECONDS:-120}
   # Own land use classes: a path inside the containers, mount the file in compose.override.yaml (see README).
   LAND_USE_CATEGORIES_PATH: ${LAND_USE_CATEGORIES_PATH:-}
   # Confidential list file inside the containers; mount it read-only in compose.override.yaml (not in Git).

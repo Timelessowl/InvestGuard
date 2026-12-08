@@ -223,6 +223,7 @@ class DataSource(BaseModel):
     hiring: HiringStats | None = None
     land: LandStats | None = None
     construction: ConstructionStats | None = None
+    acceptsFiles: bool = False  # takes its data as a CSV upload too
     lastRun: str
     lastRunAt: str | None = None
     lastError: str | None = None

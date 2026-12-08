@@ -230,6 +230,8 @@ export const sourceSchema = z.object({
   hiring: hiringStatsSchema.nullable().default(null),
   land: landStatsSchema.nullable().default(null).catch(null),
   construction: constructionStatsSchema.nullable().default(null).catch(null),
+  // A collected source that also takes its export as a CSV upload (ЕГРЗ).
+  acceptsFiles: z.boolean().default(false),
   lastRun: z.string(),
   lastError: z.string().nullable().default(null),
   status: z.enum(sourceStatuses).catch("retry"),

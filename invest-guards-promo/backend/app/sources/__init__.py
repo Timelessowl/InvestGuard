@@ -5,14 +5,10 @@ from .base import (Batch, EventItem, SourceAccessDenied, SourceAdapter, SourceDa
                    SourceRateLimited)
 
 REGISTRY: dict[str, type[SourceAdapter]] = {}
-MODULES = ('news', 'imports', 'trudvsem', 'torgi', 'derived')
+MODULES = ('news', 'imports', 'trudvsem', 'torgi', 'egrz', 'derived')
 # Kinds reserved for later prompts: shown as "not configured", never as a working integration.
 PLANNED = {
     'hh': 'Адаптер HeadHunter не подключён: нужен доступ к API hh.ru.',
-    # No API for reading the register is confirmed (its description on gge.ru was not readable), only the internal backend of
-    # the site: the register comes as an import of the portal's open data export (source «egrz», template format 'egrz').
-    'egrz': 'Автоматическая загрузка ЕГРЗ не подключена: открытый API для чтения реестра не подтверждён. '
-            'Загрузите выгрузку «в формате открытых данных» в источник «ЕГРЗ» через импорт.',
 }
 
 
