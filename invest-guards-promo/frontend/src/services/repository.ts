@@ -1,10 +1,12 @@
 import { z } from "zod";
 import {
   candidateSchema, chatReplySchema, collectResultSchema, documentSchema, eventDetailSchema, eventPageSchema, eventSchema,
-  eventTypeSchema, importBatchDetailSchema, importBatchSchema, importTemplatesSchema, newSignalSchema, processResultSchema,
+  eventTypeSchema, importBatchDetailSchema, importBatchSchema, importTemplatesSchema, landLotDetailSchema, landLotPageSchema,
+  landReferenceSchema, newSignalSchema, processResultSchema,
   sourceCheckSchema, sourceRunSchema, stateSchema, watchlistImportReportSchema, watchlistOverviewSchema,
   type Candidate, type ChatMessage, type ChatReply, type CollectResult, type CollectedDocument, type DocumentStage,
-  type EventFilters, type EventPage, type EventType, type ImportBatch, type ImportBatchDetail, type ImportTemplates, type NewSignal,
+  type EventFilters, type EventPage, type EventType, type ImportBatch, type ImportBatchDetail, type ImportTemplates,
+  type LandLotDetail, type LandLotFilters, type LandLotPage, type LandReference, type NewSignal,
   type ProcessResult, type SourceCheck, type SourceEvent, type SourceEventDetail, type SourceRun, type WatchlistImportReport,
   type WatchlistOverview, type WorkspaceState,
 } from "../domain/models";
@@ -41,6 +43,10 @@ export interface InvestmentRepository {
   uploadImport(sourceId: string, template: string, file: Blob, filename: string): Promise<ImportBatchDetail>;
   confirmImport(id: string): Promise<ImportBatchDetail>;
   cancelImport(id: string): Promise<ImportBatchDetail>;
+  /** Auction lots (ГИС Торги) with their current status; residential lots only on request (scored: false). */
+  landLots(filters?: LandLotFilters): Promise<LandLotPage>;
+  landLot(id: number): Promise<LandLotDetail>;
+  landReference(): Promise<LandReference>;
   subscribe(listener: () => void): () => void;
 }
 
@@ -149,6 +155,15 @@ export class HttpInvestmentRepository implements InvestmentRepository {
   cancelImport(id: string) {
     return this.request(`/imports/${encodeURIComponent(id)}/cancel`, importBatchDetailSchema, "POST");
   }
+  landLots(filters: LandLotFilters = {}) {
+    return this.request(`/land-lots${landLotQuery(filters)}`, landLotPageSchema);
+  }
+  landLot(id: number) {
+    return this.request(`/land-lots/${encodeURIComponent(String(id))}`, landLotDetailSchema);
+  }
+  landReference() {
+    return this.request("/land-lots/reference", landReferenceSchema);
+  }
   subscribe(listener: () => void) {
     // Shared state refreshes without requiring a WebSocket or extra container.
     const refresh = () => { if (document.visibilityState === "visible") listener(); };
@@ -172,6 +187,20 @@ export function eventQuery(filters: EventFilters) {
     watchlist: filters.watchlist === undefined ? undefined : String(filters.watchlist), limit: filters.limit, offset: filters.offset,
   };
   for (const [key, value] of Object.entries(single)) {
+    if (value !== undefined && value !== "") params.set(key, String(value));
+  }
+  const query = params.toString();
+  return query ? `?${query}` : "";
+}
+
+export function landLotQuery(filters: LandLotFilters) {
+  const params = new URLSearchParams();
+  const values: Record<string, string | number | boolean | undefined> = {
+    class: filters.landClass, status: filters.status, property: filters.property, deal: filters.deal,
+    municipality: filters.municipality, q: filters.q?.trim(), scored: filters.scored, winner: filters.winner,
+    limit: filters.limit, offset: filters.offset,
+  };
+  for (const [key, value] of Object.entries(values)) {
     if (value !== undefined && value !== "") params.set(key, String(value));
   }
   const query = params.toString();

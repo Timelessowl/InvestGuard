@@ -2517,3 +2517,112 @@ mark {
     padding: 0 16px 18px;
   }
 }
+.land-panel {
+  margin-top: 18px;
+}
+.land-filters {
+  grid-template-columns: minmax(180px, 1.2fr) minmax(150px, 1fr) minmax(150px, 1fr) minmax(220px, 1.4fr);
+}
+.land-search {
+  display: flex;
+  gap: 6px;
+}
+.land-search input {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.land-body {
+  display: grid;
+  gap: 12px;
+  padding: 0 24px 22px;
+}
+.land-table {
+  min-width: 920px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+}
+.land-table tbody tr {
+  cursor: default;
+}
+.land-table th,
+.land-table td {
+  font-size: 11px;
+  vertical-align: top;
+  padding: 10px 10px;
+}
+.land-table th:first-child,
+.land-table td:first-child {
+  width: 30%;
+  padding-left: 14px;
+}
+.land-table th:nth-child(2) {
+  width: 22%;
+}
+.land-table th:nth-child(3) {
+  width: 18%;
+}
+.land-table th:nth-child(4) {
+  width: 14%;
+}
+.land-table th:last-child,
+.land-table td:last-child {
+  width: 16%;
+  padding-right: 14px;
+}
+.land-table .text-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 32px;
+  padding: 4px 0;
+  font-size: 11px;
+}
+.land-table .badge {
+  display: inline-block;
+  margin-top: 4px;
+}
+.land-title {
+  display: block;
+  font-weight: 600;
+  line-height: 1.45;
+}
+.land-nowrap {
+  white-space: nowrap;
+}
+.land-context td {
+  color: var(--text-secondary);
+}
+.land-history-row td {
+  border-top: 0;
+  padding-top: 0;
+}
+.land-history {
+  padding: 10px 14px;
+  border-radius: 8px;
+  background: var(--surface-muted);
+  border: 1px solid var(--border);
+}
+.land-history .helper {
+  margin: 0 0 8px;
+}
+.land-history ol {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 8px;
+}
+.land-history li {
+  display: grid;
+  grid-template-columns: 110px 1fr;
+  gap: 10px;
+}
+.land-history-date {
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+@media (max-width: 900px) {
+  .land-filters {
+    grid-template-columns: 1fr 1fr;
+  }
+}

@@ -168,6 +168,19 @@ export const hiringStatsSchema = z.object({
   activeSignals: z.number().default(0),
 });
 export type HiringStats = z.infer<typeof hiringStatsSchema>;
+// Auction sources (ГИС Торги): stored lots by status and land use; absent for other sources and older backends.
+export const landStatsSchema = z.object({
+  lots: z.number().default(0),
+  open: z.number().default(0),
+  industrial: z.number().default(0),
+  commercial: z.number().default(0),
+  residential: z.number().default(0),
+  awarded: z.number().default(0),
+  withInn: z.number().default(0),
+  contracts: z.number().default(0),
+  cancelled: z.number().default(0),
+});
+export type LandStats = z.infer<typeof landStatsSchema>;
 export const sourceSchema = z.object({
   id: z.string(),
   name: z.string(),
@@ -193,6 +206,7 @@ export const sourceSchema = z.object({
     .nullable()
     .default(null),
   hiring: hiringStatsSchema.nullable().default(null),
+  land: landStatsSchema.nullable().default(null).catch(null),
   lastRun: z.string(),
   lastError: z.string().nullable().default(null),
   status: z.enum(sourceStatuses).catch("retry"),
@@ -281,6 +295,103 @@ export const eventPageSchema = z.object({
   offset: z.number(),
 });
 export type EventPage = z.infer<typeof eventPageSchema>;
+// Lot of public auctions with its current status. Winner fields are filled only for a legal entity with an INN.
+export const landLotStatuses = ["published", "cancelled", "finished", "awarded", "contract"] as const;
+export type LandLotStatus = (typeof landLotStatuses)[number];
+export const landLotSchema = z.object({
+  id: z.number(),
+  sourceId: z.string(),
+  noticeNumber: z.string(),
+  lotNumber: z.number(),
+  noticeVersion: z.number().nullable().default(null),
+  title: z.string(),
+  biddingType: z.string().nullable().default(null),
+  biddingForm: z.string().nullable().default(null),
+  dealType: z.string(),
+  dealTitle: z.string(),
+  propertyType: z.string(),
+  propertyTitle: z.string(),
+  landCategory: z.string().nullable().default(null),
+  vriCode: z.string().nullable().default(null),
+  vriText: z.string().nullable().default(null),
+  landUseClass: z.string(),
+  landUseTitle: z.string(),
+  scored: z.boolean().default(true),
+  municipality: z.string().nullable().default(null),
+  address: z.string().nullable().default(null),
+  cadastralNumber: z.string().nullable().default(null),
+  areaM2: z.number().nullable().default(null),
+  startPrice: z.number().nullable().default(null),
+  priceUnit: z.string().nullable().default(null),
+  leaseYears: z.number().nullable().default(null),
+  organizerName: z.string().nullable().default(null),
+  publishedAt: z.string().nullable().default(null),
+  bidEndAt: z.string().nullable().default(null),
+  // Open set: an unknown status is shown as it comes instead of failing the list.
+  status: z.string(),
+  statusTitle: z.string(),
+  statusAt: z.string().nullable().default(null),
+  statusNote: z.string().nullable().default(null),
+  winnerKind: z.string().nullable().default(null),
+  winnerName: z.string().nullable().default(null),
+  winnerInn: z.string().nullable().default(null),
+  finalPrice: z.number().nullable().default(null),
+  contractDate: z.string().nullable().default(null),
+  contractPrice: z.number().nullable().default(null),
+  url: z.string().nullable().default(null),
+});
+export type LandLot = z.infer<typeof landLotSchema>;
+export const landLotEventSchema = z.object({
+  id: z.number(),
+  type: z.string(),
+  typeTitle: z.string(),
+  stage: z.string(),
+  title: z.string(),
+  eventDate: z.string().nullable(),
+  status: z.string().nullable(),
+  companyName: z.string().nullable(),
+  inn: z.string().nullable(),
+  processingStatus: z.enum(processingStatuses).catch("new"),
+  url: z.string().nullable(),
+});
+export type LandLotEvent = z.infer<typeof landLotEventSchema>;
+export const landLotDetailSchema = landLotSchema.extend({ events: landLotEventSchema.array() });
+export type LandLotDetail = z.infer<typeof landLotDetailSchema>;
+export const landLotPageSchema = z.object({
+  items: landLotSchema.array(),
+  total: z.number(),
+  limit: z.number(),
+  offset: z.number(),
+});
+export type LandLotPage = z.infer<typeof landLotPageSchema>;
+const landReferenceItemSchema = z.object({
+  code: z.string(),
+  title: z.string(),
+  scored: z.boolean().nullable().default(null),
+  land: z.boolean().nullable().default(null),
+});
+export const landReferenceSchema = z.object({
+  classes: landReferenceItemSchema.array(),
+  propertyTypes: landReferenceItemSchema.array(),
+  deals: landReferenceItemSchema.array(),
+  statuses: landReferenceItemSchema.array(),
+});
+export type LandReference = z.infer<typeof landReferenceSchema>;
+export interface LandLotFilters {
+  /** Land use class; "residential" lots are context, never investment signals. */
+  landClass?: string;
+  status?: string;
+  property?: string;
+  deal?: string;
+  municipality?: string;
+  q?: string;
+  /** false — only residential lots, true — all the rest. */
+  scored?: boolean;
+  /** true — only lots won by a legal entity with an INN. */
+  winner?: boolean;
+  limit?: number;
+  offset?: number;
+}
 export const eventDetailSchema = eventSchema.extend({
   sourceCompanyId: z.string().nullable(),
   raw: z.record(z.string(), z.unknown()),
@@ -304,6 +415,8 @@ export const eventDetailSchema = eventSchema.extend({
       raw: z.record(z.string(), z.unknown()),
     }),
   ),
+  // Auction lot of the event (ГИС Торги), absent for other sources.
+  lot: landLotSchema.nullable().default(null).catch(null),
 });
 export type SourceEventDetail = z.infer<typeof eventDetailSchema>;
 export interface EventFilters {
