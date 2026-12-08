@@ -2,9 +2,10 @@ import { z } from "zod";
 import {
   candidateSchema, chatReplySchema, collectResultSchema, documentSchema, eventDetailSchema, eventPageSchema, eventSchema,
   eventTypeSchema, newSignalSchema, processResultSchema, sourceCheckSchema, sourceRunSchema, stateSchema,
+  watchlistImportReportSchema, watchlistOverviewSchema,
   type Candidate, type ChatMessage, type ChatReply, type CollectResult, type CollectedDocument, type DocumentStage,
   type EventFilters, type EventPage, type EventType, type NewSignal, type ProcessResult, type SourceCheck, type SourceEvent,
-  type SourceEventDetail, type SourceRun, type WorkspaceState,
+  type SourceEventDetail, type SourceRun, type WatchlistImportReport, type WatchlistOverview, type WorkspaceState,
 } from "../domain/models";
 
 export type CandidatePatch = Partial<Pick<Candidate, "status" | "owner" | "nextAction">>;
@@ -25,6 +26,11 @@ export interface InvestmentRepository {
   documents(stage?: DocumentStage): Promise<CollectedDocument[]>;
   chat(messages: ChatMessage[]): Promise<ChatReply>;
   riskCheck(id: string, inn?: string, force?: boolean): Promise<Candidate>;
+  /** Important organisations from the ministry list with what is known about each. */
+  watchlist(): Promise<WatchlistOverview>;
+  /** Replaces the whole list with the CSV text; the report names rejected lines, never their content. */
+  importWatchlist(text: string): Promise<WatchlistImportReport>;
+  clearWatchlist(): Promise<{ removed: number }>;
   subscribe(listener: () => void): () => void;
 }
 
@@ -33,14 +39,17 @@ export class HttpInvestmentRepository implements InvestmentRepository {
     private readonly baseUrl = "/api",
     private readonly fetcher: typeof fetch = (...args) => fetch(...args),
   ) {}
-  private async request<T>(path: string, schema: z.ZodType<T>, method = "GET", body?: unknown, timeout = 15000): Promise<T> {
+  private async request<T>(
+    path: string, schema: z.ZodType<T>, method = "GET", body?: unknown, timeout = 15000, contentType = "application/json",
+  ): Promise<T> {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeout);
+    const json = contentType === "application/json";
     try {
       const response = await this.fetcher(`${this.baseUrl}${path}`, {
         method, signal: controller.signal, cache: "no-store",
-        headers: body === undefined ? undefined : { "Content-Type": "application/json" },
-        body: body === undefined ? undefined : JSON.stringify(body),
+        headers: body === undefined ? undefined : { "Content-Type": contentType },
+        body: body === undefined ? undefined : json ? JSON.stringify(body) : String(body),
       });
       if (!response.ok) {
         const error = await response.json().catch(() => null);
@@ -101,6 +110,15 @@ export class HttpInvestmentRepository implements InvestmentRepository {
   riskCheck(id: string, inn?: string, force = false) {
     return this.request(`/candidates/${encodeURIComponent(id)}/risk-check`, candidateSchema, "POST", { ...(inn ? { inn } : {}), force }, 90000);
   }
+  watchlist() {
+    return this.request("/watchlist", watchlistOverviewSchema, "GET", undefined, 30000);
+  }
+  importWatchlist(text: string) {
+    return this.request("/watchlist/import", watchlistImportReportSchema, "POST", text, 60000, "text/csv; charset=utf-8");
+  }
+  clearWatchlist() {
+    return this.request("/watchlist", z.object({ removed: z.number() }), "DELETE");
+  }
   subscribe(listener: () => void) {
     // Shared state refreshes without requiring a WebSocket or extra container.
     const refresh = () => { if (document.visibilityState === "visible") listener(); };
@@ -121,7 +139,7 @@ export function eventQuery(filters: EventFilters) {
   const single: Record<string, string | number | undefined> = {
     inn: filters.inn, company: filters.company, municipality: filters.municipality, source: filters.source,
     processing: filters.processing, candidate: filters.candidate, date_from: filters.dateFrom, date_to: filters.dateTo,
-    limit: filters.limit, offset: filters.offset,
+    watchlist: filters.watchlist === undefined ? undefined : String(filters.watchlist), limit: filters.limit, offset: filters.offset,
   };
   for (const [key, value] of Object.entries(single)) {
     if (value !== undefined && value !== "") params.set(key, String(value));

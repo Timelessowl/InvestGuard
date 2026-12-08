@@ -15,7 +15,7 @@ import {
 } from "../domain/models";
 import { useApp } from "../app/AppProvider";
 import { cardProps, secondsSince, track } from "../services/analytics";
-import { BarChart, CloseButton, Modal, Spinner, StatusBadge } from "./ui";
+import { BarChart, CloseButton, Modal, Spinner, StatusBadge, WatchlistChip } from "./ui";
 import { RiskBadge, RiskPanel } from "./RiskPanel";
 
 function Excerpt({ text, highlights }: { text: string; highlights: string[] }) {
@@ -137,6 +137,7 @@ export function CandidateDialog({
           <span className="inline-actions">
             <StatusBadge status={candidate.status} />
             {candidate.risk && <RiskBadge verdict={candidate.risk.verdict} />}
+            <WatchlistChip mark={candidate.watchlist} detailed />
           </span>
         </div>
         <CloseButton onClick={close} label="Закрыть карточку" />

@@ -54,6 +54,8 @@ export function cardProps(candidate: Candidate): EventData {
     risk: candidate.risk?.verdict ?? "none",
     score: candidate.score,
     sector: candidate.sector,
+    // A flag only: names and INNs of the confidential list never go to analytics.
+    watchlist: candidate.watchlist !== null,
   };
 }
 
