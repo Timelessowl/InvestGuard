@@ -1,0 +1,152 @@
+{
+  "rules": {
+    "engineering_connection": {"resource": true, "requires": [["inn", "ogrn"], ["application_date", "event_date"]], "recommends": ["requested_value", "address"]},
+    "engineering_capacity_increase": {"resource": true, "requires": [["inn", "ogrn"], ["application_date", "event_date"], ["requested_value"]], "recommends": ["address"]},
+    "engineering_tu_issued": {"resource": true, "requires": [["inn", "ogrn"], ["event_date"]], "recommends": ["requested_value"]},
+    "engineering_contract_signed": {"resource": true, "requires": [["inn", "ogrn"], ["event_date"]], "recommends": ["planned_date"]},
+    "engineering_status_changed": {"resource": true, "requires": [["inn", "ogrn"], ["event_date"], ["status"]]},
+    "engineering_connected": {"resource": true, "requires": [["inn", "ogrn"], ["event_date"]]},
+    "engineering_refusal": {"resource": true, "requires": [["inn", "ogrn"], ["event_date"]], "recommends": ["description"], "description": "Причина отказа"},
+    "engineering_suspended": {"resource": true, "requires": [["inn", "ogrn"], ["event_date"]], "recommends": ["description"], "description": "Причина приостановки"},
+    "engineering_delay": {"resource": true, "requires": [["inn", "ogrn"], ["event_date", "application_date"]], "recommends": ["description"], "description": "Причина переноса"},
+    "engineering_contract_terminated": {"resource": true, "requires": [["inn", "ogrn"], ["event_date"]], "recommends": ["description"], "description": "Причина расторжения"},
+    "land_application": {"units": ["га", "м²"], "requires": [["inn", "ogrn", "company_name"], ["application_date", "event_date"], ["cadastral_number", "address", "municipality"]]},
+    "urban_planning_document": {"units": ["га", "м²"], "requires": [["inn", "ogrn", "company_name"], ["event_date"], ["cadastral_number", "address"]], "recommends": ["description"],
+                                "description": "Вид документа"},
+    "construction_permit": {"units": ["га", "м²"], "requires": [["inn", "ogrn", "company_name"], ["event_date"], ["cadastral_number", "address"]]},
+    "project_expertise": {"units": ["га", "м²"], "requires": [["inn", "ogrn", "company_name"], ["event_date"]]},
+    "commissioning_permit": {"units": ["га", "м²"], "requires": [["inn", "ogrn", "company_name"], ["event_date"], ["cadastral_number", "address"]],
+                             "recommends": ["external_id", "description"], "description": "Объект"},
+    "gpzu_issued": {"units": ["га", "м²"], "requires": [["inn", "ogrn", "company_name"], ["event_date"], ["cadastral_number"]],
+                    "recommends": ["external_id", "address"]},
+    "land_use_changed": {"units": ["га", "м²"], "requires": [["inn", "ogrn", "company_name"], ["event_date"], ["cadastral_number"]],
+                         "recommends": ["description"], "description": "Новый вид разрешённого использования"},
+    "planning_documentation": {"units": ["га", "м²"], "requires": [["inn", "ogrn", "company_name"], ["event_date"], ["cadastral_number", "address", "municipality"]],
+                               "recommends": ["status", "description"], "description": "Решение (о подготовке или об утверждении ППТ)"},
+    "land_lot_awarded": {"units": ["га", "м²"], "requires": [["inn", "ogrn", "company_name"], ["event_date"], ["cadastral_number", "address"]]},
+    "infrastructure_barrier": {"requires": [["inn", "ogrn", "company_name"], ["event_date"], ["description"]], "description": "Суть препятствия"}
+  },
+  "templates": [
+    {
+      "code": "rosseti", "title": "Электроснабжение", "organisations": "Россети Урал и территориальные сетевые организации",
+      "resource": "electricity", "resourceTitle": "электроснабжение", "resourceAliases": ["электричество", "электроэнергия", "электросети"],
+      "units": ["кВт", "МВт"], "extraColumns": ["planned_date"],
+      "requireExternalId": true,
+      "eventTypes": ["engineering_connection", "engineering_capacity_increase", "engineering_tu_issued", "engineering_contract_signed",
+                     "engineering_status_changed", "engineering_connected", "engineering_refusal", "engineering_suspended",
+                     "engineering_delay", "engineering_contract_terminated"],
+      "example": [
+        {"external_id": "ПРИМЕР-1", "event_type": "engineering_connection", "company_name": "ООО «Тестовый завод»", "inn": "0000001011",
+         "ogrn": "1020000000019", "municipality": "Ревда", "address": "Свердловская область, г. Ревда, ул. Примерная, 1",
+         "cadastral_number": "66:00:0000000:1", "application_date": "15.10.2026", "status": "На рассмотрении", "requested_value": "1500",
+         "value_unit": "кВт", "description": "Новый производственный корпус", "planned_date": "01.09.2027"},
+        {"external_id": "ПРИМЕР-1", "event_type": "engineering_refusal", "company_name": "ООО «Тестовый завод»", "inn": "0000001011",
+         "municipality": "Ревда", "event_date": "20.11.2026", "application_date": "15.10.2026", "status": "Отказ", "requested_value": "1500",
+         "value_unit": "кВт", "description": "Нет свободной мощности на питающем центре"}
+      ]
+    },
+    {
+      "code": "gas", "title": "Газоснабжение", "organisations": "Газораспределительные организации",
+      "resource": "gas", "resourceTitle": "газоснабжение", "resourceAliases": ["газ", "газификация"],
+      "units": ["м³/ч", "м³/сут"], "extraColumns": ["planned_date"],
+      "requireExternalId": true,
+      "eventTypes": ["engineering_connection", "engineering_capacity_increase", "engineering_tu_issued", "engineering_contract_signed",
+                     "engineering_status_changed", "engineering_connected", "engineering_refusal", "engineering_suspended",
+                     "engineering_delay", "engineering_contract_terminated"],
+      "example": [
+        {"external_id": "ПРИМЕР-1", "event_type": "engineering_tu_issued", "company_name": "АО «Пример-Металл»", "inn": "0000001029",
+         "ogrn": "1020000000020", "municipality": "Полевской", "address": "Свердловская область, г. Полевской, Примерный проезд, 3",
+         "event_date": "02.11.2026", "application_date": "01.09.2026", "status": "ТУ выданы", "requested_value": "250", "value_unit": "м³/ч",
+         "planned_date": "30.06.2027"}
+      ]
+    },
+    {
+      "code": "water", "title": "Водоснабжение и водоотведение", "organisations": "Водоканалы",
+      "resource": "water", "resourceTitle": "водоснабжение и водоотведение",
+      "resourceAliases": ["вода", "водоснабжение", "водоотведение", "канализация"], "units": ["м³/сут", "м³/ч"], "extraColumns": ["planned_date"],
+      "requireExternalId": true,
+      "eventTypes": ["engineering_connection", "engineering_capacity_increase", "engineering_tu_issued", "engineering_contract_signed",
+                     "engineering_status_changed", "engineering_connected", "engineering_refusal", "engineering_suspended",
+                     "engineering_delay", "engineering_contract_terminated"],
+      "example": [
+        {"external_id": "ПРИМЕР-1", "event_type": "engineering_contract_signed", "company_name": "ООО «Тестовый завод»", "inn": "0000001011",
+         "municipality": "Ревда", "address": "Свердловская область, г. Ревда, ул. Примерная, 1", "cadastral_number": "66:00:0000000:1",
+         "event_date": "10.11.2026", "application_date": "05.08.2026", "status": "Договор заключён", "requested_value": "120",
+         "value_unit": "м³/сут", "planned_date": "01.12.2027"}
+      ]
+    },
+    {
+      "code": "heat", "title": "Теплоснабжение", "organisations": "Теплоснабжающие организации",
+      "resource": "heat", "resourceTitle": "теплоснабжение", "resourceAliases": ["тепло", "теплоэнергия", "отопление"],
+      "units": ["Гкал/ч", "МВт"], "extraColumns": ["planned_date"],
+      "requireExternalId": true,
+      "eventTypes": ["engineering_connection", "engineering_capacity_increase", "engineering_tu_issued", "engineering_contract_signed",
+                     "engineering_status_changed", "engineering_connected", "engineering_refusal", "engineering_suspended",
+                     "engineering_delay", "engineering_contract_terminated"],
+      "example": [
+        {"external_id": "ПРИМЕР-1", "event_type": "engineering_delay", "company_name": "АО «Пример-Металл»", "inn": "0000001029",
+         "municipality": "Полевской", "event_date": "25.11.2026", "application_date": "12.03.2026", "status": "Срок перенесён",
+         "requested_value": "2,5", "value_unit": "Гкал/ч", "description": "Не завершена реконструкция тепловой сети", "planned_date": "01.10.2027"}
+      ]
+    },
+    {
+      "code": "municipal", "title": "Земля и градостроительство (муниципалитеты)", "organisations": "Муниципальные администрации",
+      "units": ["га", "м²"],
+      "eventTypes": ["land_application", "urban_planning_document", "gpzu_issued", "land_use_changed", "planning_documentation",
+                     "construction_permit", "commissioning_permit", "infrastructure_barrier"],
+      "example": [
+        {"external_id": "ПРИМЕР-1", "event_type": "land_application", "company_name": "ООО «Тестовый завод»", "inn": "0000001011",
+         "municipality": "Ревда", "address": "Свердловская область, г. Ревда, промзона Примерная", "application_date": "03.11.2026",
+         "status": "Рассматривается", "requested_value": "4,2", "value_unit": "га", "description": "Аренда без торгов под производство"},
+        {"external_id": "ПРИМЕР-2", "event_type": "urban_planning_document", "company_name": "ООО «Тестовый завод»", "inn": "0000001011",
+         "municipality": "Ревда", "cadastral_number": "66:00:0000000:1", "event_date": "18.11.2026", "status": "Выдан",
+         "description": "ГПЗУ"}
+      ]
+    },
+    {
+      "code": "gisogd", "title": "Градостроительные документы и разрешения", "organisations": "Министерство строительства Свердловской области, ГИСОГД",
+      "units": ["м²", "га"],
+      "eventTypes": ["urban_planning_document", "gpzu_issued", "land_use_changed", "planning_documentation", "construction_permit",
+                     "commissioning_permit", "project_expertise"],
+      "example": [
+        {"external_id": "ПРИМЕР-1", "event_type": "construction_permit", "company_name": "АО «Пример-Металл»", "inn": "0000001029",
+         "ogrn": "1020000000020", "municipality": "Полевской", "address": "Свердловская область, г. Полевской, Примерный проезд, 3",
+         "cadastral_number": "66:00:0000000:2", "event_date": "21.11.2026", "status": "Выдано", "requested_value": "12000",
+         "value_unit": "м²", "description": "Цех механической обработки"},
+        {"external_id": "ПРИМЕР-2", "event_type": "commissioning_permit", "company_name": "АО «Пример-Металл»", "inn": "0000001029",
+         "municipality": "Полевской", "cadastral_number": "66:00:0000000:2", "event_date": "01.12.2026", "status": "Выдано",
+         "description": "Склад готовой продукции"}
+      ]
+    },
+    {
+      "code": "egrz", "title": "ЕГРЗ: заключения экспертизы", "format": "egrz",
+      "organisations": "Единый государственный реестр заключений экспертизы проектной документации (egrz.ru), выгрузка в формате открытых данных",
+      "eventTypes": ["project_expertise", "project_expertise_negative", "project_expertise_context", "construction_project_registered",
+                     "project_expertise_repeat", "construction_project_changed"],
+      "example": [
+        {"registry_id": "ПРИМЕР", "number": "ПРИМЕР-66-2-1-3-000001-2026", "issued_on": "01.12.2026", "result": "Положительное заключение",
+         "expertise_form": "Негосударственная", "expertise_object": "Проектная документация и результаты инженерных изысканий",
+         "region": "Свердловская область - 66", "region_code": "66",
+         "object": "Производственный корпус, Почтовый адрес: 'Свердловская область, г. Ревда (Код ОКТМО: 00000000000), ул. Примерная, 1'",
+         "functional_purpose": "Производственное здание", "budget_code": "Нет данных",
+         "expert_org": "ООО «Пример-Экспертиза» (ОГРН: 1020000000030, ИНН: 0000002047)", "expert_inn": "0000002047",
+         "developer": "ООО «Тестовый завод» (ОГРН: 1020000000019, ИНН: 0000001011, КПП: 000001001)",
+         "customer": "Нет данных", "technical_error": "", "registered_on": "02.12.2026", "work_type": "Строительство"}
+      ]
+    },
+    {
+      "code": "generic", "title": "Универсальный", "organisations": "Агентство по привлечению инвестиций, открытые реестры и другие организации",
+      "units": ["кВт", "МВт", "м³/ч", "м³/сут", "Гкал/ч", "га", "м²"], "extraColumns": ["resource"],
+      "eventTypes": ["engineering_connection", "engineering_capacity_increase", "engineering_tu_issued", "engineering_contract_signed",
+                     "engineering_status_changed", "engineering_connected", "engineering_refusal", "engineering_suspended",
+                     "engineering_delay", "engineering_contract_terminated", "land_application", "urban_planning_document",
+                     "gpzu_issued", "land_use_changed", "planning_documentation", "construction_permit", "commissioning_permit",
+                     "project_expertise", "land_lot_awarded", "infrastructure_barrier"],
+      "example": [
+        {"external_id": "ПРИМЕР-1", "event_type": "infrastructure_barrier", "company_name": "ООО «Тестовый завод»", "inn": "0000001011",
+         "municipality": "Ревда", "event_date": "26.11.2026", "description": "Нет подъездной дороги к участку",
+         "source_url": "https://example.org/obrashchenie/1"}
+      ]
+    }
+  ]
+}

@@ -15,7 +15,7 @@ from .common import normalize_company
 from .database import (CandidateEventRecord, CandidateRecord, EventRecord, EventTypeRecord, EventVersionRecord, OrganizationRecord,
                        WatchlistOrgRecord)
 from .focus import valid_inn
-from .geo import canonical_municipality
+from .geo import DISTRICT_MARK_RE, canonical_municipality, exact_municipality
 from .schemas import EventDetail, EventOut, EventPage, EventType
 from .service import NotFound, candidate_number
 from .watchlist import listed_inns
@@ -93,6 +93,8 @@ def municipality_of(value):
     """Canonical name from the regional reference; an unknown place (another region, a settlement outside the list)
     keeps its source spelling so it is not mistaken for a missing one."""
     value = clean(value, 200)
+    if value and DISTRICT_MARK_RE.search(value):
+        return exact_municipality(value) or value  # «м.р-н Камышловский» stays a district, not the town Камышлов
     return (canonical_municipality(value) or value) if value else None
 
 

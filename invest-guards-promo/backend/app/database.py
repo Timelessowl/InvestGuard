@@ -308,6 +308,183 @@ class WatchlistImportRecord(Base):
     sha256: Mapped[str | None] = mapped_column(Text)
 
 
+class ImportBatchRecord(Base):
+    """Uploaded CSV of a regional organisation; see app/imports.py."""
+    __tablename__ = 'import_batches'
+    id: Mapped[str] = mapped_column(UUID(as_uuid=False), primary_key=True)
+    source_id: Mapped[str] = mapped_column(Text)
+    template: Mapped[str] = mapped_column(Text)
+    filename: Mapped[str | None] = mapped_column(Text)
+    sha256: Mapped[str] = mapped_column(Text)
+    size_bytes: Mapped[int] = mapped_column(Integer, server_default=text('0'))
+    encoding: Mapped[str | None] = mapped_column(Text)
+    delimiter: Mapped[str | None] = mapped_column(Text)
+    missing_columns: Mapped[list] = mapped_column(ARRAY(Text), server_default=text("'{}'"))
+    uploaded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=text('now()'))
+    status: Mapped[str] = mapped_column(Text, server_default=text("'validated'"))
+    error: Mapped[str | None] = mapped_column(Text)
+    total_rows: Mapped[int] = mapped_column(Integer, server_default=text('0'))
+    valid_rows: Mapped[int] = mapped_column(Integer, server_default=text('0'))
+    error_rows: Mapped[int] = mapped_column(Integer, server_default=text('0'))
+    duplicate_rows: Mapped[int] = mapped_column(Integer, server_default=text('0'))
+    update_rows: Mapped[int] = mapped_column(Integer, server_default=text('0'))
+    warning_rows: Mapped[int] = mapped_column(Integer, server_default=text('0'))
+    inserted: Mapped[int] = mapped_column(Integer, server_default=text('0'))
+    updated: Mapped[int] = mapped_column(Integer, server_default=text('0'))
+    unchanged: Mapped[int] = mapped_column(Integer, server_default=text('0'))
+    run_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey('source_runs.id'))
+    confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    cancelled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class ImportRowRecord(Base):
+    __tablename__ = 'import_rows'
+    batch_id: Mapped[str] = mapped_column(UUID(as_uuid=False), ForeignKey('import_batches.id'), primary_key=True)
+    row_number: Mapped[int] = mapped_column(Integer, primary_key=True)
+    data: Mapped[dict] = mapped_column(JSONB)
+    errors: Mapped[list] = mapped_column(JSONB, server_default=text("'[]'::jsonb"))
+    warnings: Mapped[list] = mapped_column(JSONB, server_default=text("'[]'::jsonb"))
+    status: Mapped[str] = mapped_column(Text)
+    action: Mapped[str | None] = mapped_column(Text)
+    dedup_key: Mapped[str | None] = mapped_column(Text)
+
+
+class LandLotRecord(Base):
+    """Lot of public auctions (ГИС Торги); see app/land.py."""
+    __tablename__ = 'land_lots'
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    source_id: Mapped[str] = mapped_column(Text)
+    notice_number: Mapped[str] = mapped_column(Text)
+    lot_number: Mapped[int] = mapped_column(Integer)
+    notice_version: Mapped[int | None] = mapped_column(Integer)
+    title: Mapped[str] = mapped_column(Text, server_default=text("''"))
+    bidding_type_code: Mapped[str | None] = mapped_column(Text)
+    bidding_type: Mapped[str | None] = mapped_column(Text)
+    bidding_form: Mapped[str | None] = mapped_column(Text)
+    deal_type: Mapped[str] = mapped_column(Text, server_default=text("'other'"))
+    property_type: Mapped[str] = mapped_column(Text, server_default=text("'land'"))
+    category: Mapped[str | None] = mapped_column(Text)
+    land_category: Mapped[str | None] = mapped_column(Text)
+    vri_code: Mapped[str | None] = mapped_column(Text)
+    vri_text: Mapped[str | None] = mapped_column(Text)
+    land_use_class: Mapped[str] = mapped_column(Text, server_default=text("'unknown'"))
+    municipality: Mapped[str | None] = mapped_column(Text)
+    address: Mapped[str | None] = mapped_column(Text)
+    cadastral_number: Mapped[str | None] = mapped_column(Text)
+    area_m2: Mapped[Decimal | None] = mapped_column(Numeric)
+    start_price: Mapped[Decimal | None] = mapped_column(Numeric)
+    price_unit: Mapped[str | None] = mapped_column(Text)
+    lease_years: Mapped[Decimal | None] = mapped_column(Numeric)
+    organizer_code: Mapped[str | None] = mapped_column(Text)
+    organizer_name: Mapped[str | None] = mapped_column(Text)
+    organizer_inn: Mapped[str | None] = mapped_column(Text)
+    published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    bid_end_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    region_code: Mapped[str | None] = mapped_column(Text)
+    auction_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    auction_end_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    status: Mapped[str] = mapped_column(Text, server_default=text("'published'"))
+    status_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    status_note: Mapped[str | None] = mapped_column(Text)
+    winner_kind: Mapped[str | None] = mapped_column(Text)
+    winner_name: Mapped[str | None] = mapped_column(Text)
+    winner_inn: Mapped[str | None] = mapped_column(Text)
+    final_price: Mapped[Decimal | None] = mapped_column(Numeric)
+    contract_number: Mapped[str | None] = mapped_column(Text)
+    contract_date: Mapped[date | None] = mapped_column(Date)
+    contract_price: Mapped[Decimal | None] = mapped_column(Numeric)
+    url: Mapped[str | None] = mapped_column(Text)
+    first_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=text('now()'))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=text('now()'))
+
+
+class LandLotEventRecord(Base):
+    __tablename__ = 'land_lot_events'
+    event_id: Mapped[int] = mapped_column(BigInteger, ForeignKey('source_events.id'), primary_key=True)
+    lot_id: Mapped[int] = mapped_column(BigInteger, ForeignKey('land_lots.id'))
+    stage: Mapped[str] = mapped_column(Text)
+
+
+class LandLotExclusionRecord(Base):
+    """Lot of a read notice that is not loaded (another property category or region)."""
+    __tablename__ = 'land_lot_exclusions'
+    source_id: Mapped[str] = mapped_column(Text, primary_key=True)
+    notice_number: Mapped[str] = mapped_column(Text, primary_key=True)
+    lot_number: Mapped[int] = mapped_column(Integer, primary_key=True)
+    category: Mapped[str | None] = mapped_column(Text)
+    reason: Mapped[str] = mapped_column(Text)
+    seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=text('now()'))
+
+
+class ConstructionProjectRecord(Base):
+    """Construction object of the expertise register (ЕГРЗ); see app/construction.py."""
+    __tablename__ = 'construction_projects'
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    source_id: Mapped[str] = mapped_column(Text)
+    project_key: Mapped[str] = mapped_column(Text)
+    object_name: Mapped[str] = mapped_column(Text, server_default=text("''"))
+    address: Mapped[str | None] = mapped_column(Text)
+    municipality: Mapped[str | None] = mapped_column(Text)
+    functional_purpose: Mapped[str | None] = mapped_column(Text)
+    object_class: Mapped[str] = mapped_column(Text, server_default=text("'unknown'"))
+    work_type: Mapped[str | None] = mapped_column(Text)
+    developer_kind: Mapped[str] = mapped_column(Text, server_default=text("'unknown'"))
+    developer_name: Mapped[str | None] = mapped_column(Text)
+    developer_inn: Mapped[str | None] = mapped_column(Text)
+    developer_ogrn: Mapped[str | None] = mapped_column(Text)
+    conclusions: Mapped[int] = mapped_column(Integer, server_default=text('0'))
+    first_conclusion_on: Mapped[date | None] = mapped_column(Date)
+    last_conclusion_on: Mapped[date | None] = mapped_column(Date)
+    latest_number: Mapped[str | None] = mapped_column(Text)
+    latest_result: Mapped[str | None] = mapped_column(Text)
+    first_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=text('now()'))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=text('now()'))
+
+
+class ConstructionConclusionRecord(Base):
+    """Expertise conclusion of the register, one row per conclusion number."""
+    __tablename__ = 'construction_conclusions'
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    source_id: Mapped[str] = mapped_column(Text)
+    number: Mapped[str] = mapped_column(Text)
+    project_id: Mapped[int] = mapped_column(BigInteger, ForeignKey('construction_projects.id'))
+    registry_id: Mapped[str | None] = mapped_column(Text)
+    issued_on: Mapped[date | None] = mapped_column(Date)
+    registered_on: Mapped[date | None] = mapped_column(Date)
+    result: Mapped[str] = mapped_column(Text)
+    expertise_form: Mapped[str | None] = mapped_column(Text)
+    expertise_object: Mapped[str | None] = mapped_column(Text)
+    object_name: Mapped[str] = mapped_column(Text, server_default=text("''"))
+    address: Mapped[str | None] = mapped_column(Text)
+    municipality: Mapped[str | None] = mapped_column(Text)
+    cadastral_number: Mapped[str | None] = mapped_column(Text)
+    functional_purpose: Mapped[str | None] = mapped_column(Text)
+    object_class: Mapped[str] = mapped_column(Text, server_default=text("'unknown'"))
+    work_type: Mapped[str | None] = mapped_column(Text)
+    developer_kind: Mapped[str] = mapped_column(Text, server_default=text("'unknown'"))
+    developer_name: Mapped[str | None] = mapped_column(Text)
+    developer_inn: Mapped[str | None] = mapped_column(Text)
+    developer_ogrn: Mapped[str | None] = mapped_column(Text)
+    customer_name: Mapped[str | None] = mapped_column(Text)
+    customer_inn: Mapped[str | None] = mapped_column(Text)
+    expert_name: Mapped[str | None] = mapped_column(Text)
+    expert_inn: Mapped[str | None] = mapped_column(Text)
+    budget_code: Mapped[str | None] = mapped_column(Text)
+    technical_error: Mapped[str | None] = mapped_column(Text)
+    referenced_numbers: Mapped[list] = mapped_column(JSONB, server_default=text("'[]'::jsonb"))
+    is_repeat: Mapped[bool] = mapped_column(Boolean, server_default=text('false'))
+    first_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=text('now()'))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=text('now()'))
+
+
+class ConstructionEventRecord(Base):
+    __tablename__ = 'construction_events'
+    event_id: Mapped[int] = mapped_column(BigInteger, ForeignKey('source_events.id'), primary_key=True)
+    project_id: Mapped[int] = mapped_column(BigInteger, ForeignKey('construction_projects.id'))
+    conclusion_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey('construction_conclusions.id'))
+    stage: Mapped[str] = mapped_column(Text)
+
+
 class MetadataRecord(Base):
     __tablename__ = 'app_metadata'
     key: Mapped[str] = mapped_column(Text, primary_key=True)
@@ -345,7 +522,9 @@ def initialize(engine):
         sync_sources(connection)
         sync_event_types(connection)
         validate_hiring_config()
-        seeded = connection.execute(text("SELECT 1 FROM app_metadata WHERE key='demo_seed_v1'")).scalar()
+        validate_import_templates()
+        validate_land_config()
+        seeded =connection.execute(text("SELECT 1 FROM app_metadata WHERE key='demo_seed_v1'")).scalar()
         if seeded:
             return
         candidates = [Candidate.model_validate(c).model_dump() for c in json.loads((ROOT / 'seed/candidates.json').read_text())]
@@ -387,6 +566,18 @@ def validate_hiring_config():
     from .vacancies.signals import load_rules
     load_book()
     load_rules()
+
+
+def validate_import_templates():
+    # Templates name event types and sources name templates: a mismatch stops startup.
+    from .imports import load_config
+    load_config()
+
+
+def validate_land_config():
+    # Property types and land use classes of auction lots: a broken file stops startup.
+    from .land import load_config
+    load_config()
 
 
 def insert_candidate(db, candidate):

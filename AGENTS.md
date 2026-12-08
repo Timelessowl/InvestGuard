@@ -30,16 +30,18 @@ InvestGuard (в интерфейсе — «ИнвестСигнал») разр�
 - ИИ-ассистент с инструментами для карточек и источников.
 - Карта инвестиционных проектов, экспорт одобренных карточек в CSV.
 - Перечень важных организаций от министерства: метки в очереди и карточке, страница со сводкой по каждой организации.
+- Импорт CSV от ресурсоснабжающих организаций, муниципалитетов и ведомств: шаблоны, проверка строк, предпросмотр, подтверждение аналитиком.
+- ГИС Торги из официальных открытых данных torgi.gov.ru: лоты по земле и нежилой недвижимости области, классы назначения по ВРИ, итоги и договоры. С компанией связываются только победитель или сторона договора — юрлицо с ИНН; жилая застройка — контекст.
 
 ## Ключевые файлы
 
 Пути от `invest-guards-promo/`:
 
 - `backend/app/collectors.py`, `pipeline.py`, `database.py`, `schemas.py`, `service.py`, `main.py`
-- `backend/app/focus.py`, `risk.py`, `agent.py`, `worker.py`, `watchlist.py`
-- `backend/seed/sources.json`, `backend/migrations/*.sql`
+- `backend/app/focus.py`, `risk.py`, `agent.py`, `worker.py`, `watchlist.py`, `imports.py`, `land.py`, `sources/torgi.py`
+- `backend/seed/sources.json`, `event_types.json`, `import_templates.json`, `land_use_categories.json`, `backend/migrations/*.sql`
 - `frontend/src/domain/models.ts`, `frontend/src/services/repository.ts`
-- `frontend/src/pages/SourcesPage.tsx`, `QueuePage.tsx`, `WatchlistPage.tsx`, `frontend/src/components/CandidateDialog.tsx`
+- `frontend/src/pages/SourcesPage.tsx`, `QueuePage.tsx`, `WatchlistPage.tsx`, `frontend/src/components/CandidateDialog.tsx`, `ImportPanel.tsx`, `LandLotsPanel.tsx`
 - `README.md`
 
 ## Общие требования к разработке

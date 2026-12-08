@@ -140,21 +140,30 @@ def columns_of(row):
                    number=find(NUMBER_HEADERS))
 
 
-def find_header(content):
-    """(delimiter, header record index, columns): the first delimiter whose leading records contain the INN header."""
+def locate_header(content, header_of):
+    """(delimiter, header record index, columns): the first delimiter whose leading records hold a row that header_of()
+    recognises (returns not None); None when there is no such row. Shared with other CSV uploads (app/imports.py)."""
     for delimiter in DELIMITERS:
         reader = csv.reader(io.StringIO(content, newline=''), delimiter=delimiter)
         try:
             for index, row in enumerate(reader):
                 if index >= HEADER_SEARCH_ROWS:
                     break
-                columns = columns_of(row)
+                columns = header_of(row)
                 if columns is not None and len(row) > 1:
                     return delimiter, index, columns
         except csv.Error:
             continue
-    raise WatchlistError('Не найден заголовок с колонкой «ИНН». Ожидается CSV с колонками «№;Раздел;Наименование организации;ИНН», '
-                         'разделитель «;», «,» или табуляция.')
+    return None
+
+
+def find_header(content):
+    """(delimiter, header record index, columns): the first delimiter whose leading records contain the INN header."""
+    found = locate_header(content, columns_of)
+    if found is None:
+        raise WatchlistError('Не найден заголовок с колонкой «ИНН». Ожидается CSV с колонками «№;Раздел;Наименование организации;ИНН», '
+                             'разделитель «;», «,» или табуляция.')
+    return found
 
 
 def cell(cells, position, limit=500):
