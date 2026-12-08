@@ -6,3 +6,12 @@ __pycache__/
 .venv/
 docs/
 invest-guards-promo/backups/
+# Confidential customer lists (important organisations and the like): never in Git, keep them outside the repository
+private/
+*[Ww]atchlist*.csv
+*[Ww]atchlist*.tsv
+*[Ww]atchlist*.txt
+*[Ww]atchlist*.xls
+*[Ww]atchlist*.xlsx
+*[Пп]еречень*
+compose.override.yaml
