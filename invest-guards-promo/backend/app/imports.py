@@ -12,23 +12,24 @@ import math
 import re
 from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal
 from pathlib import Path
 from typing import Annotated, Literal
+from urllib.parse import unquote, urlsplit, urlunsplit
 from uuid import uuid4
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, StringConstraints
 from sqlalchemy import delete, func, insert, select, text
 
 from . import watchlist
 from .common import TZ, display_date, valid_ogrn
 from .database import ROOT, EventRecord, EventTypeRecord, ImportBatchRecord, ImportRowRecord, SourceRecord
-from .events import content_hash, dedup_key, sanitize, upsert_events
+from .events import content_hash, dedup_key, norm_number, sanitize, upsert_events
 from .geo import canonical_municipality
 from .service import Conflict, NotFound
 from .sources.base import EventItem, env_int
 from .sources.runner import ensure_state, finish_run, source_lock, start_run
-from .vacancies.model import municipality_from_address, scrub_contacts
+from .vacancies.model import EMAIL_RE, municipality_from_address
 
 log = logging.getLogger(__name__)
 LOCK_NS = 1847320
@@ -39,7 +40,42 @@ CADASTRAL_RE = re.compile(r'^[0-9]{2}:[0-9]{2}:[0-9]{6,7}:[0-9]+$')
 PERSONAL_RE = re.compile(r'фио|ф\.\s*и\.\s*о|фамили|(^|\W)имя(\W|$)|отчеств|телефон|(^|\W)тел(\W|$)|phone|e-?mail|эл\w*\.?\s*почт|'
                          r'паспорт|снилс|рождени|контактн|surname|first.?name|last.?name|fio', re.I)
 EXAMPLE_PREFIX = 'ПРИМЕР'
+EXAMPLE_ERROR = 'строка-пример из шаблона: удалите её перед загрузкой'
 STATUS_TEXT = {'validated': 'ждёт подтверждения', 'confirmed': 'уже загружен', 'cancelled': 'отменён', 'failed': 'не принят'}
+# Applications of private persons are not loaded, and nothing but the row number and the reason is kept of them.
+PERSON_INN = 'ИНН из 12 цифр без ОГРНИП: похоже на заявку физлица, такие строки не загружаются (у ИП укажите ОГРНИП)'
+PERSON_NAME = ('нет ИНН и ОГРН, а в названии нет формы организации (ООО, АО, ИП, МУП…): похоже на заявку физлица, '
+               'такие строки не загружаются')
+PERSON_ERRORS = (PERSON_INN, PERSON_NAME)
+ORG_FORM_RE = re.compile(
+    r'(^|[^\w])(ооо|оао|зао|пао|нао|ао|ип|муп|гуп|фгуп|гбу|гау|гку|мбу|мау|мку|мбоу|мадоу|фгбу|фгау|фку|фбу|ано|нко|тсж|тсн|снт|'
+    r'спк|пк|кфх|гк)([^\w]|$)|(^|[^\w])(обществ|товариществ|кооператив|предприяти|предпринимател|учреждени|фонд|корпораци|'
+    r'ассоциаци|союз|партнерств|администраци|министерств|департамент|комитет|управлени|холдинг)')
+# Contacts in free text. Phones: +7 or 8 and ten digits, a city code in brackets, a local number with dashes, digits after
+# «тел.»; names: «Фамилия И. О.», «И. О. Фамилия», a full name with a patronymic, a name after «контакт», «представитель».
+PHONE_RES = (
+    re.compile(r'(?<![\w+])(?:\+\s*7|[78])[\s-]*\(?\d{3}\)?[\s-]*\d{3}[\s-]*\d{2}[\s-]*\d{2}(?!\d)'),
+    re.compile(r'\(\d{3,5}\)[\s-]*\d{1,3}[\s-]?\d{2}[\s-]?\d{2}(?!\d)'),
+    re.compile(r'(?<![\w№-])(?<!№\s)\d{1,3}-\d{2}-\d{2}(?![\w-])'),
+)
+PHONE_AFTER_WORD_RE = re.compile(r'(?i:(\b(?:тел|телефон\w*)\.?\s*:?\s*))\+?\d[\d\s()-]{3,}\d')
+PHONE_EXTENSION_RE = re.compile(r'(\[телефон\])\s*,?\s*(?i:доб|доп)\.?\s*\d{1,6}')
+NAME = r'[А-ЯЁ][а-яё]+(?:-[А-ЯЁ][а-яё]+)?'
+PATRONYMIC = r'[А-ЯЁ][а-яё]+(?:вич|вна|ична|чна|оглы|кызы)'
+NAME_RES = (
+    re.compile(rf'\b{NAME}\s+{NAME}\s+{PATRONYMIC}\b'),
+    re.compile(rf'\b{NAME}\s+{PATRONYMIC}(?:\s+{NAME})?\b'),
+    re.compile(rf'\b{NAME}\s+[А-ЯЁ]\.\s?[А-ЯЁ]\.'),
+    re.compile(rf'\b[А-ЯЁ]\.\s?[А-ЯЁ]\.\s?{NAME}\b'),
+)
+NAME_AFTER_WORD_RE = re.compile(rf'(?i:(\b(?:контакт\w*(?:\s+лиц\w*)?|представител\w*|ответственн\w*(?:\s+лиц\w*)?|исполнител\w*)\s*:?\s*))'
+                                rf'(?:{NAME}|[А-ЯЁ]\.)(?:\s?(?:{NAME}|[А-ЯЁ]\.)){{0,2}}')
+MARKS = ('[телефон]', '[e-mail]', '[ФИО]')
+URL_CONTACT_RE = re.compile(r'(^|[&;])(phone|tel|mobile|e-?mail|mail|fio|contact)[\w-]*=', re.I)
+# Another subject of Russia at the start of an address or in the municipality column.
+REGION_WORD_RE = re.compile(r'(^|\W)(област[ьи]|обл|край|кр|республик[аи]|респ)(\W|$)|автономн\w*\s+округ')
+FEDERAL_CITY_RE = re.compile(r'(г\.?\s*|город\s+)?(москва|санкт-петербург|севастополь)')
+OUT_OF_REGION = 'загружаются только объекты Свердловской области'
 
 
 @dataclass(frozen=True)
@@ -54,8 +90,9 @@ COLUMNS = (
     Column('external_id', 'Номер записи', 200, 'Номер заявки, договора или документа в системе организации. Повторная загрузка с тем же номером '
                                                'и типом события обновляет событие, а не создаёт новое.'),
     Column('event_type', 'Тип события', 100, 'Код типа из списка шаблона или его название.'),
-    Column('company_name', 'Компания', 500, 'Заявитель: организация или ИП. Заявки физических лиц не загружайте.'),
-    Column('inn', 'ИНН', 30, '10 цифр у организации, 12 у ИП; контрольная сумма проверяется.'),
+    Column('company_name', 'Компания', 500, 'Заявитель: организация или ИП. Заявки физических лиц не загружаются: строка без ИНН и ОГРН '
+                                            'принимается, только если в названии есть форма организации (ООО, АО, ИП, МУП…).'),
+    Column('inn', 'ИНН', 30, '10 цифр у организации, 12 у ИП (вместе с ОГРНИП); контрольная сумма проверяется.'),
     Column('ogrn', 'ОГРН', 30, '13 цифр, у ИП — ОГРНИП из 15 цифр.'),
     Column('municipality', 'Муниципалитет', 200, 'Муниципалитет Свердловской области; если пусто, ищется в адресе.'),
     Column('address', 'Адрес объекта', 1000, 'Адрес объекта или площадки.'),
@@ -71,13 +108,17 @@ COLUMNS = (
 )
 EXTRA_COLUMNS = {
     'planned_date': Column('planned_date', 'Плановая дата подключения', 40, 'Срок подключения по договору или ТУ, может быть в будущем.'),
+    'resource': Column('resource', 'Ресурс', 50, 'Для событий присоединения: электроснабжение, газоснабжение, водоснабжение или '
+                                                  'теплоснабжение. Можно не заполнять, если ресурс ясен из единицы (кВт, Гкал/ч).'),
 }
 ALL_COLUMNS = {c.name: c for c in (*COLUMNS, *EXTRA_COLUMNS.values())}
 DATE_COLUMNS = ('event_date', 'application_date', 'planned_date')
 FREE_TEXT = ('company_name', 'address', 'status', 'description')
+# Names are looked for only where a contact person may be mentioned: company names of sole traders hold a name by design.
+NAME_TEXT = ('status', 'description')
 ColumnName = Literal['external_id', 'event_type', 'company_name', 'inn', 'ogrn', 'municipality', 'address', 'cadastral_number',
                      'event_date', 'application_date', 'status', 'requested_value', 'value_unit', 'description', 'source_url',
-                     'planned_date']
+                     'planned_date', 'resource']
 
 
 class ImportFileError(ValueError):
@@ -90,6 +131,8 @@ class EventRule(BaseModel):
     requires: list[list[ColumnName]] = Field(default_factory=list)
     recommends: list[ColumnName] = Field(default_factory=list)
     description: str | None = None  # what the description column means for this type, e.g. «Причина отказа»
+    units: list[str] | None = None  # units this type allows, within the template's; None — any of the template's
+    resource: bool = False  # the event is about a supplied resource: units follow it, the title names it
 
 
 class Template(BaseModel):
@@ -99,9 +142,10 @@ class Template(BaseModel):
     organisations: str
     resource: str | None = None
     resourceTitle: str | None = None
+    resourceAliases: list[str] = Field(default_factory=list)  # other spellings of the resource in the «resource» column
     units: list[str] = Field(min_length=1)
     eventTypes: list[str] = Field(min_length=1)
-    extraColumns: list[Literal['planned_date']] = Field(default_factory=list)
+    extraColumns: list[Literal['planned_date', 'resource']] = Field(default_factory=list)
     requireExternalId: bool = False
     example: list[dict[ColumnName, str]] = Field(default_factory=list)
 
@@ -113,9 +157,44 @@ class Config(BaseModel):
     model_config = ConfigDict(extra='forbid')
     rules: dict[str, EventRule]
     templates: list[Template] = Field(min_length=1)
+    _examples: frozenset = PrivateAttr(default=frozenset())
+
+    def model_post_init(self, context):
+        # INN, OGRN and cadastral numbers of the synthetic example rows: such a row is refused whatever its external_id.
+        self._examples = frozenset(value.replace(' ', '') for template in self.templates for row in template.example
+                                   for name in ('inn', 'ogrn', 'cadastral_number') if (value := row.get(name)))
 
     def find(self, code):
         return next((t for t in self.templates if t.code == code), None)
+
+    def is_example(self, *values):
+        return any(value in self._examples for value in values if value)
+
+    def resources(self):
+        """Resource code → the template that defines it (title, aliases, units)."""
+        found = {}
+        for template in self.templates:
+            if template.resource:
+                found.setdefault(template.resource, template)
+        return found
+
+    def resource_of(self, value):
+        key = fold(value)
+        for code, template in self.resources().items():
+            if key in {fold(code), fold(template.resourceTitle or ''), *(fold(alias) for alias in template.resourceAliases)}:
+                return code
+        return None
+
+    def units_for(self, template, rule, resource=None):
+        """Units a row of this type may use in this template: the template's, narrowed by the type and its resource."""
+        units = list(template.units)
+        if rule and rule.units is not None:
+            units = [unit for unit in units if unit in rule.units]
+        if rule and rule.resource:
+            pool = self.resources()
+            allowed = pool[resource].units if resource in pool else [unit for t in pool.values() for unit in t.units]
+            units = [unit for unit in units if unit in allowed]
+        return units
 
 
 _cache = {}
@@ -133,13 +212,23 @@ def load_config(path=None):
     codes = [t.code for t in config.templates]
     if len(set(codes)) != len(codes):
         raise ValueError('import_templates.json: повторяется код шаблона')
-    for code in config.rules:
+    units = {unit for template in config.templates for unit in template.units}
+    for code, rule in config.rules.items():
         if code not in types:
             raise ValueError(f'import_templates.json: правило для неизвестного типа события {code}')
+        if rule.units is not None and not set(rule.units) <= units:
+            raise ValueError(f'import_templates.json: у правила {code} единица не из шаблонов')
     for template in config.templates:
+        if template.resource and not template.resourceTitle:
+            raise ValueError(f'import_templates.json: у шаблона {template.code} нет resourceTitle')
         for code in template.eventTypes:
-            if code not in config.rules:
+            rule = config.rules.get(code)
+            if rule is None:
                 raise ValueError(f'import_templates.json: у типа {code} шаблона {template.code} нет правила')
+            if not config.units_for(template, rule, template.resource):
+                raise ValueError(f'import_templates.json: у типа {code} шаблона {template.code} не остаётся допустимых единиц')
+            if rule.resource and not template.resource and 'resource' not in template.extraColumns:
+                raise ValueError(f'import_templates.json: шаблону {template.code} нужна колонка resource для типа {code}')
         extra = {name for row in template.example for name in row} - set(template.columns())
         if extra:
             raise ValueError(f'import_templates.json: в примере шаблона {template.code} лишние колонки {sorted(extra)}')
@@ -239,15 +328,53 @@ def read_header(header, template):
     return positions, [name for name in allowed if name not in positions]
 
 
+def scrub_text(value, names=False):
+    """Free text with phones, e-mails and, when asked, personal names replaced by [телефон], [e-mail], [ФИО]."""
+    value = EMAIL_RE.sub('[e-mail]', value)
+    for pattern in PHONE_RES:
+        value = pattern.sub('[телефон]', value)
+    value = PHONE_AFTER_WORD_RE.sub(r'\1[телефон]', value)
+    value = PHONE_EXTENSION_RE.sub(r'\1', value)
+    if names:
+        for pattern in NAME_RES:
+            value = pattern.sub('[ФИО]', value)
+        value = NAME_AFTER_WORD_RE.sub(r'\1[ФИО]', value)
+    return value
+
+
+def scrub_url(url):
+    """A link that carries an e-mail or a contact parameter loses its query and fragment, or its path too when the
+    e-mail is there."""
+    def personal(text):
+        text = unquote(text)
+        return bool(EMAIL_RE.search(text) or URL_CONTACT_RE.search(text) or PHONE_RES[0].search(text))
+    parts = urlsplit(url)
+    if personal(parts.query) or personal(parts.fragment):
+        parts = parts._replace(query='', fragment='')
+    if EMAIL_RE.search(unquote(parts.path)):
+        parts = parts._replace(path='/')
+    return urlunsplit(parts)
+
+
 def scrub_row(values):
-    """Phones and e-mails in free text are replaced before anything is stored."""
+    """Contacts are replaced in place before anything is stored. The note also stands for a value scrubbed earlier, so the
+    same row checked again (at confirmation) keeps it."""
     warnings = []
     for name in FREE_TEXT:
         if values.get(name):
-            scrubbed = scrub_contacts(values[name], len(values[name]) + 100)
-            if scrubbed != values[name]:
-                values[name] = scrubbed
-                warnings.append(f'{ALL_COLUMNS[name].title}: телефон или e-mail не сохраняются')
+            values[name] = scrub_text(values[name], names=name in NAME_TEXT)
+            if any(mark in values[name] for mark in MARKS):
+                warnings.append(f'{ALL_COLUMNS[name].title}: телефон, e-mail или ФИО заменены, они не сохраняются')
+    if values.get('external_id'):
+        values['external_id'] = EMAIL_RE.sub('[e-mail]', values['external_id'])
+    if values.get('source_url'):
+        try:
+            scrubbed = scrub_url(values['source_url'])
+        except ValueError:
+            scrubbed = values['source_url']  # not a link at all: the row check reports it
+        if scrubbed != values['source_url']:
+            values['source_url'] = scrubbed
+            warnings.append('Ссылка: e-mail или телефон из ссылки не сохраняются')
     return warnings
 
 
@@ -281,7 +408,6 @@ def parse_file(data, template):
             row = Row(line=index + 1, data=values)
             if any(cell for position, cell in enumerate(cells) if position not in used):
                 row.errors.append('значения вне колонок шаблона (лишний разделитель или колонка без заголовка)')
-            row.warnings = scrub_row(values)
             rows.append(row)
     except csv.Error as error:
         raise ImportFileError(f'Файл не разбирается как CSV около строки {reader.line_num}: проверьте кавычки.') from error
@@ -335,15 +461,33 @@ def resolve_type(value, template, titles):
 
 
 def number_value(raw):
-    number = re.sub(r'[\s  ]', '', raw).replace(',', '.')
+    """Decimal of a cell: digits with one «,» or «.», spaces between groups; at most six decimal places are kept."""
+    number = re.sub(r'[\s  ]', '', raw).replace(',', '.')
+    if re.fullmatch(r'[+-]?[0-9]*\.?[0-9]+[eE][+-]?[0-9]+', number):
+        raise watchlist.RowError('запрашиваемое значение в экспоненциальной записи: сохраните колонку в Excel как число')
+    if not re.fullmatch(r'[+-]?([0-9]+(\.[0-9]*)?|\.[0-9]+)', number):
+        raise watchlist.RowError('запрашиваемое значение не является числом')
     value = Decimal(number)
-    if not value.is_finite():
-        raise InvalidOperation
+    if value.as_tuple().exponent < -6 and abs(value) < 10 ** 12:
+        value = value.quantize(Decimal('0.000001'))
     return value
 
 
+def other_region(value):
+    """Another subject of Russia that an address or a place starts with («Челябинская область, г. Копейск»), else None."""
+    for part in (value or '').split(','):
+        key = fold(part)
+        if not key or re.fullmatch(r'[0-9]{6}|россия|российская федерация|рф', key):
+            continue
+        if 'свердловск' in key:
+            return None
+        return part.strip() if REGION_WORD_RE.search(key) or FEDERAL_CITY_RE.fullmatch(key) else None
+    return None
+
+
 def check_row(values, template, config, titles, today=None):
-    """(EventItem or None, errors, warnings) for the cleaned values of one row; all problems are reported together."""
+    """(EventItem or None, errors, warnings) for the cleaned values of one row; all problems are reported together.
+    The event keeps normalised values in raw, so the same record saved with other formatting is not a change."""
     today = today or datetime.now(TZ).date()
     columns = template.columns()
     errors, warnings = [], []
@@ -357,11 +501,8 @@ def check_row(values, template, config, titles, today=None):
         code = resolve_type(values['event_type'], template, titles)
         if code is None:
             errors.append(f'тип события «{values["event_type"][:60]}» не входит в шаблон «{template.title}»')
+    rule = config.rules.get(code) if code else None
     external_id = values.get('external_id')
-    if external_id and external_id.upper().startswith(EXAMPLE_PREFIX):
-        errors.append('строка-пример из шаблона: удалите её перед загрузкой')
-    elif template.requireExternalId and not external_id:
-        errors.append('нет номера записи (external_id): без него повторная загрузка создаст дубли')
     inn = ogrn = None
     if values.get('inn'):
         try:
@@ -373,10 +514,22 @@ def check_row(values, template, config, titles, today=None):
             ogrn = ogrn_value(values['ogrn'])
         except watchlist.RowError as error:
             errors.append(str(error))
+    cadastral = (values.get('cadastral_number') or '').replace(' ', '') or None
+    # A synthetic example row left in the file is refused whatever else is in it, even with its number cleared.
+    if (external_id or '').upper().startswith(EXAMPLE_PREFIX) or config.is_example(inn, ogrn, cadastral):
+        return None, [EXAMPLE_ERROR], []
+    if template.requireExternalId and not external_id:
+        errors.append('нет номера записи (external_id): без него повторная загрузка создаст дубли')
     if inn and ogrn and (len(inn) == 10) != (len(ogrn) == 13):
         errors.append('ИНН и ОГРН разных видов лиц: у организации ИНН из 10 цифр и ОГРН из 13, у ИП — 12 и 15')
-    if inn and len(inn) == 12 and not ogrn:
-        warnings.append('ИНН из 12 цифр бывает у ИП и у физлица: заявки физлиц не загружайте, для ИП укажите ОГРНИП')
+    if inn and len(inn) == 12 and not values.get('ogrn'):
+        errors.append(PERSON_INN)
+    company = values.get('company_name')
+    if company and not values.get('inn') and not values.get('ogrn') and not ORG_FORM_RE.search(fold(company)):
+        errors.append(PERSON_NAME)
+    region = other_region(values.get('municipality')) or other_region(values.get('address'))
+    if region:
+        errors.append(f'объект в другом регионе ({region[:60]}): {OUT_OF_REGION}')
     municipality, known_place = None, False
     if values.get('municipality'):
         municipality = canonical_municipality(values['municipality'])
@@ -389,11 +542,14 @@ def check_row(values, template, config, titles, today=None):
         if found and canonical_municipality(found) == found:
             municipality, known_place = found, True
             warnings.append(f'муниципалитет определён по адресу: {found}')
-    cadastral = (values.get('cadastral_number') or '').replace(' ', '') or None
+        elif found:
+            # Kept as written: linking then sends the event to manual review instead of trusting the INN alone.
+            municipality = found
+            warnings.append(f'муниципалитет «{found[:60]}» из адреса не найден в справочнике области: событие уйдёт на ручную проверку')
     if cadastral and not CADASTRAL_RE.match(cadastral):
         errors.append('кадастровый номер не в формате 66:41:0000000:123 (один номер в строке)')
     elif cadastral and not cadastral.startswith('66:'):
-        warnings.append('кадастровый номер другого региона (не 66)')
+        errors.append(f'кадастровый номер другого региона ({cadastral[:2]}, а не 66): {OUT_OF_REGION}')
     days = {}
     for name in DATE_COLUMNS:
         if name not in columns or not values.get(name):
@@ -416,29 +572,51 @@ def check_row(values, template, config, titles, today=None):
     if values.get('requested_value'):
         try:
             value = number_value(values['requested_value'])
-        except InvalidOperation:
-            errors.append('запрашиваемое значение не является числом')
+        except watchlist.RowError as error:
+            errors.append(str(error))
         else:
             if value <= 0:
                 errors.append('запрашиваемое значение должно быть больше нуля')
             elif value >= 10 ** 12:
                 errors.append('запрашиваемое значение слишком велико')
+    # The resource: fixed by the template, or named in the «resource» column, or clear from the unit.
+    resource, resource_known = template.resource, True
+    if rule and rule.resource and not resource and values.get('resource'):
+        resource = config.resource_of(values['resource'])
+        if resource is None:
+            resource_known = False
+            names = ', '.join(t.resourceTitle for t in config.resources().values())
+            errors.append(f'ресурс «{values["resource"][:40]}» не распознан: допустимы {names}')
+    elif values.get('resource') and not (rule and rule.resource):
+        warnings.append('ресурс указывается только для событий присоединения: не учитывается')
+    units = config.units_for(template, rule, resource)
     unit = None
     if values.get('value_unit'):
-        unit = unit_of(values['value_unit'], template.units)
+        unit = unit_of(values['value_unit'], units)
         if unit is None:
-            errors.append(f'единица «{values["value_unit"][:20]}» не подходит: допустимы {", ".join(template.units)}')
+            errors.append(f'единица «{values["value_unit"][:20]}» не подходит: допустимы {", ".join(units)}')
         elif not values.get('requested_value'):
             warnings.append('единица указана без значения')
     elif values.get('requested_value'):
-        if len(template.units) == 1:
-            unit = template.units[0]
+        if len(units) == 1:
+            unit = units[0]
         else:
-            errors.append(f'не указана единица значения: {", ".join(template.units)}')
+            errors.append(f'не указана единица значения: {", ".join(units)}')
+    if rule and rule.resource and not resource and resource_known:
+        pool = config.resources()
+        matches = [code for code, t in pool.items() if unit in t.units]
+        if unit and len(matches) == 1:
+            resource = matches[0]
+        else:
+            names = ', '.join(t.resourceTitle for t in pool.values())
+            errors.append(f'не указан ресурс (колонка «Ресурс»): {names}' + (f'; по единице {unit} его не определить' if unit else ''))
     url = values.get('source_url')
-    if url and not re.fullmatch(r'https?://\S+', url, re.I):
-        errors.append('ссылка должна начинаться с http:// или https://')
-    rule = config.rules.get(code) if code else None
+    if url:
+        scheme = re.fullmatch(r'(https?)(://\S+)', url, re.I)
+        if scheme:
+            url = scheme.group(1).lower() + scheme.group(2)
+        else:
+            errors.append('ссылка должна начинаться с http:// или https://')
     if rule:
         for group in rule.requires:
             available = [name for name in group if name in columns]
@@ -451,12 +629,19 @@ def check_row(values, template, config, titles, today=None):
         return None, errors, warnings
     if not inn:
         warnings.append('нет ИНН: событие не привяжется к карточке автоматически, его разберёт аналитик')
-    title = titles.get(code, code) + (f' ({template.resourceTitle})' if template.resourceTitle else '')
+    resource_title = config.resources()[resource].resourceTitle if rule.resource and resource else None
+    title = titles.get(code, code) + (f' ({resource_title})' if resource_title else '')
     if values.get('description'):
         title += f'. {rule.description}: {values["description"]}' if rule.description else f': {values["description"]}'
     metrics = tuple({'name': name, 'title': columns[name].title, 'value': days[name].isoformat()}
                     for name in ('application_date', 'planned_date') if name in days)
-    raw = {'template': template.code, **({'resource': template.resource} if template.resource else {}), **values, 'event_type': code}
+    normal = {'external_id': external_id, 'event_type': code, 'company_name': values.get('company_name'), 'inn': inn, 'ogrn': ogrn,
+              'municipality': municipality, 'address': values.get('address'), 'cadastral_number': cadastral,
+              **{name: day.isoformat() for name, day in days.items()}, 'status': values.get('status'),
+              'requested_value': norm_number(value), 'value_unit': unit if value is not None else None,
+              'description': values.get('description'), 'source_url': url}
+    raw = {'template': template.code, **({'resource': resource} if rule.resource and resource else {}),
+           **{name: item for name, item in normal.items() if item is not None}}
     item = EventItem(event_type=code, title=title[:500], external_id=f'{code}:{external_id}' if external_id else None,
                      company_name=values.get('company_name'), inn=inn, ogrn=ogrn, municipality=municipality, address=values.get('address'),
                      cadastral_number=cadastral, location_precision='municipality' if known_place else None,
@@ -466,10 +651,16 @@ def check_row(values, template, config, titles, today=None):
 
 
 def check_rows(rows, template, config, titles, today=None):
+    """Scrubs contacts and checks each row; of a private person's application only the row number and the reason stay."""
     for row in rows:
+        notes = scrub_row(row.data)
         item, errors, warnings = check_row(row.data, template, config, titles, today)
+        personal = [error for error in errors if error in PERSON_ERRORS]
+        if personal:
+            row.data, row.errors, row.warnings, row.item = {}, personal, [], None
+            continue
         row.errors += errors
-        row.warnings += warnings
+        row.warnings += notes + warnings
         row.item = None if row.errors else item
 
 
@@ -570,9 +761,42 @@ def batch_detail(db, batch_id, rows='all', limit=100, offset=0, reused=False):
     return {**batch_out(batch, source_names(db), load_config()), 'reused': reused, 'rows': items, 'rowsTotal': total, 'rowsFilter': rows}
 
 
+def count_rows(db, batch):
+    """Batch counters from its stored rows."""
+    db.flush()
+    valid = ImportRowRecord.status == 'valid'
+    (batch.total_rows, batch.valid_rows, batch.error_rows, batch.duplicate_rows, batch.update_rows,
+     batch.warning_rows) = db.execute(select(
+        func.count(), func.count().filter(valid), func.count().filter(ImportRowRecord.status == 'error'),
+        func.count().filter(ImportRowRecord.status == 'duplicate'), func.count().filter(valid, ImportRowRecord.action == 'update'),
+        func.count().filter(valid, func.jsonb_array_length(ImportRowRecord.warnings) > 0))
+        .where(ImportRowRecord.batch_id == batch.id)).one()
+
+
+def refresh(db, batch, template, config):
+    """Checks the rows of a batch that waits for confirmation again: by the current rules and against the events loaded
+    since the upload. A row that no longer passes becomes an error, duplicates and updates are found anew, the counters
+    follow. Returns the items to load; the caller commits."""
+    records = list(db.scalars(select(ImportRowRecord).where(ImportRowRecord.batch_id == batch.id, ImportRowRecord.status != 'error')
+                              .order_by(ImportRowRecord.row_number)))
+    staged = [Row(line=r.row_number, data=dict(r.data)) for r in records]
+    check_rows(staged, template, config, type_titles(db), batch.uploaded_at.astimezone(TZ).date())
+    classify(db, batch.source_id, staged)
+    for record, row in zip(records, staged):
+        fresh = {'data': row.data, 'errors': row.errors, 'warnings': row.warnings, 'status': row.status, 'action': row.action,
+                 'dedup_key': row.key}
+        for name, value in fresh.items():
+            if getattr(record, name) != value:
+                setattr(record, name, value)
+    count_rows(db, batch)
+    return [row.item for row in staged if row.status == 'valid']
+
+
 def upload(db, source_id, template_code, filename, data):
-    """Parses and checks the file into a new batch; the same file for the same source and template shows the earlier
-    batch instead. A file refused as a whole is recorded as failed and the error is raised. Commits."""
+    """Parses and checks the file into a new batch. The same file for the same source and template, while its batch
+    waits for confirmation, shows that batch checked again instead; a file loaded earlier makes a new batch, so it can
+    bring back the data a later file changed. A file refused as a whole is recorded as failed and the error is raised.
+    Commits."""
     source = db.get(SourceRecord, source_id)
     if source is None:
         raise NotFound('Источник не найден.')
@@ -588,10 +812,13 @@ def upload(db, source_id, template_code, filename, data):
     db.execute(text('SELECT pg_advisory_xact_lock(:ns, hashtext(:key))'), {'ns': LOCK_NS, 'key': f'{source_id}|{code}|{sha}'})
     previous = db.scalar(select(ImportBatchRecord.id).where(
         ImportBatchRecord.source_id == source_id, ImportBatchRecord.template == code, ImportBatchRecord.sha256 == sha,
-        ImportBatchRecord.status.in_(('validated', 'confirmed'))).order_by(ImportBatchRecord.uploaded_at.desc()).limit(1))
+        ImportBatchRecord.status == 'validated').order_by(ImportBatchRecord.uploaded_at.desc()).limit(1))
     if previous:
-        db.rollback()
-        return batch_detail(db, previous, reused=True)
+        batch = locked_batch(db, previous)
+        if batch.status == 'validated':
+            refresh(db, batch, template, config)
+            db.commit()
+            return batch_detail(db, batch.id, reused=True)
     batch = ImportBatchRecord(id=str(uuid4()), source_id=source_id, template=code, filename=clean_filename(filename), sha256=sha,
                               size_bytes=len(data), uploaded_at=datetime.now(timezone.utc), missing_columns=[])
     try:
@@ -604,17 +831,13 @@ def upload(db, source_id, template_code, filename, data):
         raise
     check_rows(parsed.rows, template, config, type_titles(db))
     classify(db, source_id, parsed.rows)
-    statuses = [row.status for row in parsed.rows]
     batch.encoding, batch.delimiter, batch.missing_columns = parsed.encoding, parsed.delimiter, parsed.missing
-    batch.total_rows, batch.valid_rows = len(statuses), statuses.count('valid')
-    batch.error_rows, batch.duplicate_rows = statuses.count('error'), statuses.count('duplicate')
-    batch.update_rows = sum(1 for row in parsed.rows if row.status == 'valid' and row.action == 'update')
-    batch.warning_rows = sum(1 for row in parsed.rows if row.status == 'valid' and row.warnings)
     db.add(batch)
     db.flush()
     db.execute(insert(ImportRowRecord), [{'batch_id': batch.id, 'row_number': row.line, 'data': row.data, 'errors': row.errors,
                                           'warnings': row.warnings, 'status': row.status, 'action': row.action,
                                           'dedup_key': row.key} for row in parsed.rows])
+    count_rows(db, batch)
     db.commit()
     log.info('Import %s into %s: %s rows, %s valid, %s errors, %s duplicates', batch.id, source_id, batch.total_rows, batch.valid_rows,
              batch.error_rows, batch.duplicate_rows)
@@ -637,21 +860,16 @@ def confirm(db, batch_id):
         return batch_detail(db, batch_id)
     if batch.status != 'validated':
         raise Conflict(f'Импорт {STATUS_TEXT.get(batch.status, batch.status)}: подтверждать нечего.')
-    if not batch.valid_rows:
-        raise Conflict('В импорте нет строк для загрузки: все строки с ошибками или уже загружены.')
     source = db.get(SourceRecord, batch.source_id)
-    template = load_config().find(batch.template)
+    config = load_config()
+    template = config.find(batch.template)
     if source is None or template is None:
         raise Conflict('Источник или шаблон импорта больше не настроен: загрузить события некуда.')
-    rows = list(db.scalars(select(ImportRowRecord).where(ImportRowRecord.batch_id == batch.id, ImportRowRecord.status == 'valid')
-                           .order_by(ImportRowRecord.row_number)))
-    staged = [Row(line=r.row_number, data=dict(r.data)) for r in rows]
-    # Items are rebuilt by the same checks; a row that no longer passes (rules changed since the upload) is not loaded.
-    check_rows(staged, template, load_config(), type_titles(db), batch.uploaded_at.astimezone(TZ).date())
-    for record, row in zip(rows, staged):
-        if row.item is None:
-            record.status, record.action, record.errors = 'error', None, row.errors
-    items = [row.item for row in staged if row.item is not None]
+    # Rows are checked again: the rules may have changed and other imports may have loaded the same records since.
+    items = refresh(db, batch, template, config)
+    if not items:
+        db.commit()  # the preview shows the rows as they are now
+        raise Conflict('В импорте нет строк для загрузки: все строки с ошибками или уже загружены.')
     with source_lock(db, batch.source_id) as locked:
         if not locked:
             raise Conflict('Источник сейчас обновляется: повторите подтверждение через минуту.')
@@ -664,9 +882,7 @@ def confirm(db, batch_id):
         source = db.scalar(select(SourceRecord).where(SourceRecord.id == batch.source_id).with_for_update()
                            .execution_options(populate_existing=True))
         source.payload = {**source.payload, 'lastRun': display_date(now), 'lastRunAt': now.isoformat(), 'lastError': None, 'status': 'active'}
-        moved = len(staged) - len(items)
         batch.status, batch.confirmed_at, batch.run_id = 'confirmed', now, run.id
-        batch.valid_rows, batch.error_rows = batch.valid_rows - moved, batch.error_rows + moved
         batch.inserted, batch.updated, batch.unchanged = stats['inserted'], stats['updated'], stats['unchanged']
         db.commit()
     log.info('Import %s confirmed: %s new, %s updated, %s unchanged', batch_id, stats['inserted'], stats['updated'], stats['unchanged'])
@@ -703,7 +919,8 @@ def templates_info(db):
             'columns': [{'name': c.name, 'title': c.title, 'help': c.help} for c in template.columns().values()],
             'eventTypes': [{'code': code, 'title': titles.get(code, code), 'polarity': polarity.get(code, 'neutral'),
                             'requires': rules[code].requires, 'recommends': rules[code].recommends,
-                            'description': rules[code].description} for code in template.eventTypes],
+                            'description': rules[code].description, 'units': config.units_for(template, rules[code], template.resource)}
+                           for code in template.eventTypes],
             'sources': [{'id': s['id'], 'name': s.get('name', s['id'])} for s in sources if template.code in source_templates(s)],
             'downloadUrl': f'/api/imports/templates/{template.code}.csv'})
     return {'templates': result, 'maxBytes': max_bytes(), 'maxRows': max_rows()}

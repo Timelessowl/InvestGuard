@@ -414,6 +414,8 @@ export const importTemplateSchema = z.object({
         requires: z.array(z.array(z.string())).default([]),
         recommends: z.array(z.string()).default([]),
         description: z.string().nullable().default(null),
+        // Units a value of this type may use in the template.
+        units: z.array(z.string()).default([]),
       }),
     )
     .default([]),

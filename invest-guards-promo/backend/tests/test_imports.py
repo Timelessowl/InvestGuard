@@ -6,11 +6,14 @@ import json
 from datetime import date, timedelta
 
 import pytest
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 
-from app.database import ROOT, EventRecord, EventVersionRecord, ImportRowRecord
-from app.imports import PERSONAL_RE, check_row, load_config, template_csv
+from app import imports
+from app.database import ROOT, EventRecord, EventVersionRecord, ImportBatchRecord, ImportRowRecord, SourceRunRecord
+from app.events import sanitize
+from app.imports import EXAMPLE_ERROR, PERSON_INN, PERSON_NAME, PERSONAL_RE, Config, check_row, load_config, template_csv
 from app.linking import link_pending_events
+from app.sources import runner
 from conftest import api_client
 from fakes import make_inn, set_card
 
@@ -27,6 +30,11 @@ def make_ogrn(prefix):
     return prefix + str(int(prefix) % 11 % 10)
 
 
+def make_ogrnip(prefix):
+    """Valid 15-digit OGRNIP for a 14-digit prefix."""
+    return prefix + str(int(prefix) % 13 % 10)
+
+
 def make_inn12(prefix):
     """Valid 12-digit INN for a 10-digit prefix."""
     digits = [int(c) for c in prefix]
@@ -38,6 +46,7 @@ def make_inn12(prefix):
 
 OGRN = make_ogrn('102000000201')
 SOLE = make_inn12('0000002030')
+SOLE_OGRN = make_ogrnip('30400000000203')
 
 
 def ru(day):
@@ -47,7 +56,7 @@ def ru(day):
 def row(**fields):
     base = {'external_id': 'Z-1', 'event_type': 'engineering_connection', 'company_name': 'ООО «Тестовый завод»', 'inn': INN,
             'ogrn': OGRN, 'municipality': 'Ревда', 'address': 'Свердловская область, г. Ревда, ул. Примерная, 1',
-            'cadastral_number': '66:00:0000000:1', 'application_date': ru(DAY), 'status': 'На рассмотрении',
+            'cadastral_number': '66:00:0000000:7', 'application_date': ru(DAY), 'status': 'На рассмотрении',
             'requested_value': '1 500', 'value_unit': 'кВт', 'description': 'Новый корпус', 'planned_date': '01.09.2030'}
     return {**base, **fields}
 
@@ -78,6 +87,19 @@ def by_row(detail):
     return {r['row']: r for r in detail['rows']}
 
 
+def titles():
+    return {t['code']: t['title'] for t in json.loads((ROOT / 'seed/event_types.json').read_text())}
+
+
+def checker(code):
+    config = load_config()
+    template = config.find(code)
+
+    def check(**fields):
+        return check_row({k: v for k, v in fields.items() if v}, template, config, titles())
+    return check
+
+
 def test_config_is_consistent_and_examples_are_refused():
     config = load_config()
     types = {t['code']: t for t in json.loads((ROOT / 'seed/event_types.json').read_text())}
@@ -92,7 +114,10 @@ def test_config_is_consistent_and_examples_are_refused():
         for example in template.example:
             item, errors, _ = check_row(example, template, config, {code: types[code]['title'] for code in types}, date(2026, 12, 7))
             # Only the example guard stops it: a template uploaded as is never becomes events.
-            assert item is None and errors == ['строка-пример из шаблона: удалите её перед загрузкой'], (template.code, errors)
+            assert item is None and errors == [EXAMPLE_ERROR], (template.code, errors)
+            # Without its number too: the synthetic INN, OGRN or cadastral number gives it away.
+            _, errors, _ = check_row({**example, 'external_id': 'R-1'}, template, config, titles(), date(2026, 12, 7))
+            assert errors == [EXAMPLE_ERROR], (template.code, errors)
     resource = config.find('gas')
     assert resource.resource == 'gas' and 'planned_date' in resource.columns() and 'planned_date' not in config.find('municipal').columns()
 
@@ -122,8 +147,10 @@ def test_row_rules_by_event_type():
     assert errors == ['не сходится контрольная сумма ОГРН']
     _, errors, _ = check(rosseti, **row(inn=SOLE))
     assert errors and 'разных видов лиц' in errors[0]
-    _, errors, warnings = check(rosseti, **row(inn=SOLE, ogrn=''))
-    assert errors == [] and any('ИП и у физлица' in w for w in warnings)
+    _, errors, _ = check(rosseti, **row(inn=SOLE, ogrn=''))
+    assert errors == [PERSON_INN]
+    item, errors, _ = check(rosseti, **row(inn=SOLE, ogrn=SOLE_OGRN, company_name='ИП Тестов Т. Т.'))
+    assert errors == [] and item.inn == SOLE and item.ogrn == SOLE_OGRN
     _, errors, _ = check(rosseti, **row(event_date=ru(DAY - timedelta(days=1))))
     assert errors == ['дата заявки позже даты события']
     _, errors, _ = check(rosseti, **row(application_date=ru(date.today() + timedelta(days=3))))
@@ -140,9 +167,11 @@ def test_row_rules_by_event_type():
     assert errors == [] and item.value_unit == 'м³/ч' and str(item.value) == '12.5'
     item, _, warnings = check(rosseti, **row(municipality='', address='Свердловская область, г Полевской, ул. Примерная, 3'))
     assert item.municipality == 'Полевской' and 'муниципалитет определён по адресу: Полевской' in warnings
-    item, _, warnings = check(rosseti, **row(municipality='пос. Тестовый', cadastral_number='77:01:0000000:1'))
+    item, _, warnings = check(rosseti, **row(municipality='пос. Тестовый'))
     assert item.municipality == 'пос. Тестовый' and item.location_precision is None
-    assert any('не найден в справочнике' in w for w in warnings) and 'кадастровый номер другого региона (не 66)' in warnings
+    assert any('не найден в справочнике' in w for w in warnings)
+    _, errors, _ = check(rosseti, **row(cadastral_number='77:01:0000000:1'))
+    assert errors == ['кадастровый номер другого региона (77, а не 66): загружаются только объекты Свердловской области']
     _, errors, _ = check(rosseti, **row(cadastral_number='66:00:0000000:1, 66:00:0000000:2'))
     assert errors == ['кадастровый номер не в формате 66:41:0000000:123 (один номер в строке)']
     _, errors, _ = check(rosseti, **row(event_type='land_application'))
@@ -188,7 +217,7 @@ def test_upload_preview_confirm_and_repeat(client):
     rows_by = by_row(batch)
     assert rows_by[2]['status'] == 'valid' and rows_by[2]['action'] == 'insert'
     assert rows_by[3]['data']['description'] == 'Нет свободной мощности, тел. [телефон]'
-    assert any('телефон или e-mail' in w for w in rows_by[3]['warnings'])
+    assert any('телефон, e-mail или ФИО' in w for w in rows_by[3]['warnings'])
     assert rows_by[3]['data']['status'] == '=HYPERLINK("http://evil.test")'
     assert rows_by[4]['errors'] == ['не сходится контрольная сумма ИНН']
     assert rows_by[5]['errors'] == ['Дата заявки: дата не в формате ДД.ММ.ГГГГ или ГГГГ-ММ-ДД']
@@ -214,15 +243,18 @@ def test_upload_preview_confirm_and_repeat(client):
     assert refusal_event['title'] == 'Отказ в присоединении (электроснабжение). Причина отказа: Нет свободной мощности, тел. [телефон]'
     assert refusal_event['processingStatus'] == 'new' and refusal_event['externalId'] == 'engineering_refusal:Z-1'
     detail = api.get(f'/api/events/{refusal_event["id"]}').json()
-    assert detail['raw']['template'] == 'rosseti' and detail['raw']['planned_date'] == '01.09.2030' and '+7' not in json.dumps(detail['raw'])
+    assert detail['raw']['template'] == 'rosseti' and detail['raw']['planned_date'] == '2030-09-01' and '+7' not in json.dumps(detail['raw'])
+    assert detail['raw']['requested_value'] == '1500' and detail['raw']['inn'] == INN and detail['raw']['resource'] == 'electricity'
     source = next(s for s in api.get('/api/sources').json() if s['id'] == 'rosseti-ural')
     assert source['events'] == 3 and source['connection'] == 'manual_only' and source['lastRunStats']['inserted'] == 3
     assert source['lastRun'] != 'Ещё не запускался'
-    # Confirming again changes nothing; the same file shows the earlier batch.
+    # Confirming again changes nothing; the same file once more is a new batch where the loaded rows are duplicates.
     again = confirm(api, batch['id']).json()
     assert again['inserted'] == 3 and events(api)['total'] == 3
     repeat = upload(api, data)
-    assert repeat.status_code == 200 and repeat.json()['id'] == batch['id'] and repeat.json()['reused'] is True
+    assert repeat.status_code == 201 and repeat.json()['id'] != batch['id'] and repeat.json()['reused'] is False
+    assert (repeat.json()['validRows'], repeat.json()['duplicateRows'], repeat.json()['errorRows']) == (0, 4, 4)
+    assert confirm(api, repeat.json()['id']).status_code == 409
     # A new export of the register: one application changed its status, the rest are already loaded.
     changed = csv_bytes([row(status='ТУ готовятся'), rows[1], rows[6]])
     second = upload(api, changed).json()
@@ -373,3 +405,211 @@ def test_personal_headers_pattern():
         assert PERSONAL_RE.search(header.lower()), header
     for header in ('Наименование', 'Почтовый адрес', 'Мощность, кВт', 'Тип'):
         assert not PERSONAL_RE.search(header.lower()), header
+
+
+def test_values_links_and_units_by_type():
+    rosseti, generic = checker('rosseti'), checker('generic')
+    _, errors, _ = rosseti(**row(requested_value='1e-20000'))
+    assert errors == ['запрашиваемое значение в экспоненциальной записи: сохраните колонку в Excel как число']
+    for value in ('Infinity', 'NaN', '1,5,5'):
+        assert rosseti(**row(requested_value=value))[1] == ['запрашиваемое значение не является числом'], value
+    assert rosseti(**row(requested_value='0,0000001'))[1] == ['запрашиваемое значение должно быть больше нуля']
+    assert str(rosseti(**row(requested_value='1,666666666666667'))[0].value) == '1.666667'
+    # The scheme of a link is kept in lower case: otherwise the stored event silently loses the link.
+    item, errors, _ = rosseti(**row(source_url='HTTPS://x.test/a'))
+    assert errors == [] and item.url == 'https://x.test/a' and sanitize(item).url == 'https://x.test/a'
+    # Units follow the event type in the universal template, and the resource of a connection event is named or clear.
+    base = {'external_id': 'G-1', 'company_name': 'ООО «Тестовый завод»', 'inn': INN, 'municipality': 'Ревда', 'event_date': ru(LATER)}
+    _, errors, _ = generic(**base, event_type='land_application', requested_value='1500', value_unit='кВт')
+    assert errors == ['единица «кВт» не подходит: допустимы га, м²']
+    _, errors, _ = generic(**base, event_type='engineering_refusal', requested_value='4', value_unit='га', resource='газ')
+    assert errors == ['единица «га» не подходит: допустимы м³/ч, м³/сут']
+    _, errors, _ = generic(**base, event_type='engineering_refusal', requested_value='4', value_unit='га')
+    assert errors[0] == 'единица «га» не подходит: допустимы кВт, МВт, м³/ч, м³/сут, Гкал/ч'
+    _, errors, _ = generic(**base, event_type='engineering_refusal', description='Нет мощности')
+    assert errors == ['не указан ресурс (колонка «Ресурс»): электроснабжение, газоснабжение, водоснабжение и водоотведение, теплоснабжение']
+    _, errors, _ = generic(**base, event_type='engineering_refusal', requested_value='2', value_unit='МВт')
+    assert 'по единице МВт его не определить' in errors[0]
+    _, errors, _ = generic(**base, event_type='engineering_refusal', resource='нефть')
+    assert errors[0].startswith('ресурс «нефть» не распознан')
+    item, errors, _ = generic(**base, event_type='engineering_refusal', resource='Газ', description='Нет мощности ГРС')
+    assert errors == [] and item.title == 'Отказ в присоединении (газоснабжение). Причина отказа: Нет мощности ГРС'
+    assert item.raw['resource'] == 'gas'
+    item, errors, _ = generic(**base, event_type='engineering_tu_issued', requested_value='150', value_unit='квт')
+    assert errors == [] and item.raw['resource'] == 'electricity' and '(электроснабжение)' in item.title
+    item, errors, warnings = generic(**base, event_type='land_application', requested_value='2', value_unit='га', resource='газ')
+    assert errors == [] and 'resource' not in item.raw and 'ресурс указывается только для событий присоединения: не учитывается' in warnings
+
+
+def test_template_units_in_api(client):
+    api, _ = client
+    templates = {t['code']: t for t in api.get('/api/imports/templates').json()['templates']}
+    generic = {t['code']: t['units'] for t in templates['generic']['eventTypes']}
+    assert generic['land_application'] == ['га', 'м²'] and generic['engineering_refusal'] == ['кВт', 'МВт', 'м³/ч', 'м³/сут', 'Гкал/ч']
+    assert {t['code']: t['units'] for t in templates['heat']['eventTypes']}['engineering_delay'] == ['Гкал/ч', 'МВт']
+    assert 'resource' in [c['name'] for c in templates['generic']['columns']]
+
+
+def test_same_record_in_other_formatting_is_a_duplicate(client):
+    api, _ = client
+    first = upload(api, csv_bytes([row()])).json()
+    assert confirm(api, first['id']).json()['inserted'] == 1
+    # Excel re-saved the register: ISO dates, no group separator, a number cell INN, «г.» before the town, lower-case unit.
+    same = row(requested_value='1500,0', municipality='г. Ревда', inn=INN + '.0', application_date=DAY.isoformat(), value_unit='квт',
+               planned_date='2030-09-01', cadastral_number='66:00:0000000: 7')
+    second = upload(api, csv_bytes([same, row()]), filename='resaved.csv').json()
+    assert (second['validRows'], second['duplicateRows'], second['updateRows']) == (0, 2, 0), second['rows']
+    assert any('уже загружено ранее' in w for w in by_row(second)[2]['warnings'])
+    assert by_row(second)[3]['warnings'] == ['повторяет строку 2']
+    with api.app.state.sessions() as db:
+        assert db.scalar(select(func.count()).select_from(EventVersionRecord)) == 0
+
+
+def test_same_file_again_restores_it_and_a_waiting_batch_is_checked_anew(client):
+    api, _ = client
+    # A waiting batch shown again for the same file is checked against the events loaded since.
+    waiting = upload(api, csv_bytes([row(external_id='Z-7')]), filename='x.csv').json()
+    assert by_row(waiting)[2]['action'] == 'insert'
+    other = upload(api, csv_bytes([row(external_id='Z-7'), row(external_id='Z-8')]), filename='y.csv').json()
+    assert confirm(api, other['id']).json()['inserted'] == 2
+    again = upload(api, csv_bytes([row(external_id='Z-7')]), filename='x.csv')
+    assert again.status_code == 200 and again.json()['id'] == waiting['id'] and again.json()['reused'] is True
+    assert (again.json()['validRows'], again.json()['duplicateRows']) == (0, 1)
+    assert any('уже загружено ранее' in w for w in again.json()['rows'][0]['warnings'])
+    # A → B → A: the first file loaded again brings its data back.
+    a, b = csv_bytes([row(status='На рассмотрении')]), csv_bytes([row(status='Отказ заявителя')])
+    assert confirm(api, upload(api, a).json()['id']).json()['inserted'] == 1
+    assert confirm(api, upload(api, b).json()['id']).json()['updated'] == 1
+    restored = upload(api, a)
+    assert restored.status_code == 201 and restored.json()['reused'] is False and restored.json()['updateRows'] == 1
+    assert confirm(api, restored.json()['id']).json()['updated'] == 1
+    assert {e['externalId']: e['status'] for e in events(api)['items']}['engineering_connection:Z-1'] == 'На рассмотрении'
+
+
+def changed_rules(monkeypatch, **requires):
+    original = load_config()
+    config = Config.model_validate(original.model_dump())
+    for code, group in requires.items():
+        config.rules[code].requires.append(group)
+    monkeypatch.setattr(imports, 'load_config', lambda path=None: config)
+
+
+def test_confirm_checks_rows_again_and_counts_them(client, monkeypatch):
+    api, _ = client
+    assert confirm(api, upload(api, csv_bytes([row()])).json()['id']).status_code == 200
+    batch = upload(api, csv_bytes([row(status='ТУ готовятся', municipality='пос. Тестовый'),
+                                   row(event_type='engineering_refusal', event_date=ru(LATER), description='')])).json()
+    assert (batch['validRows'], batch['updateRows'], batch['warningRows']) == (2, 1, 2)
+    # The rules changed after the upload: the update no longer passes and is not loaded, the counters follow.
+    changed_rules(monkeypatch, engineering_connection=['source_url'])
+    result = confirm(api, batch['id']).json()
+    assert (result['status'], result['validRows'], result['updateRows'], result['errorRows']) == ('confirmed', 1, 0, 1)
+    assert (result['warningRows'], result['inserted'], result['updated']) == (1, 1, 0)
+    assert by_row(result)[2]['status'] == 'error' and 'Ссылка' in by_row(result)[2]['errors'][0]
+    # When no row is left there is nothing to confirm: no source run, the batch keeps waiting with its counters right.
+    pending = upload(api, csv_bytes([row(status='Отказ заявителя')]), filename='z.csv').json()
+    with api.app.state.sessions() as db:
+        runs = db.scalar(select(func.count()).select_from(SourceRunRecord))
+    refused = confirm(api, pending['id'])
+    assert refused.status_code == 409 and 'нет строк для загрузки' in refused.json()['detail']
+    stored = api.get(f'/api/imports/{pending["id"]}').json()
+    assert (stored['status'], stored['validRows'], stored['updateRows'], stored['errorRows']) == ('validated', 0, 0, 1)
+    with api.app.state.sessions() as db:
+        assert db.scalar(select(func.count()).select_from(SourceRunRecord)) == runs
+
+
+def test_confirm_waits_for_a_busy_source_and_rolls_back_on_database_errors(client, monkeypatch):
+    api, _ = client
+    batch = upload(api, csv_bytes([row()])).json()
+    with api.app.state.sessions() as db, db.get_bind().connect() as other:
+        assert other.execute(text('SELECT pg_try_advisory_lock(:ns, hashtext(:id))'), {'ns': runner.LOCK_NS, 'id': 'rosseti-ural'}).scalar()
+        busy = confirm(api, batch['id'])
+        other.execute(text('SELECT pg_advisory_unlock(:ns, hashtext(:id))'), {'ns': runner.LOCK_NS, 'id': 'rosseti-ural'})
+    assert busy.status_code == 409 and 'обновляется' in busy.json()['detail']
+    assert api.get(f'/api/imports/{batch["id"]}?rows=none').json()['status'] == 'validated' and events(api)['total'] == 0
+
+    def broken(db, source_id, items):
+        db.execute(text('SELECT 1 / 0'))
+    monkeypatch.setattr(imports, 'upsert_events', broken)
+    assert confirm(api, batch['id']).status_code == 503
+    after = api.get(f'/api/imports/{batch["id"]}').json()
+    assert (after['status'], after['validRows'], after['rows'][0]['status']) == ('validated', 1, 'valid')
+    with api.app.state.sessions() as db:
+        assert db.scalar(select(func.count()).select_from(SourceRunRecord)) == 0
+    monkeypatch.undo()
+    assert confirm(api, batch['id']).json()['inserted'] == 1
+
+
+def test_private_persons_are_neither_loaded_nor_kept(client):
+    api, _ = client
+    person = {'event_type': 'engineering_connection', 'company_name': 'Тестов Тест Тестович', 'address': 'Свердловская область, г. Ревда, '
+              'ул. Примерная, д. 5, кв. 3', 'requested_value': '15', 'value_unit': 'кВт', 'description': 'ИЖС', 'application_date': ru(DAY)}
+    rows = [row(external_id='TP-77', inn=SOLE, ogrn='', **{k: v for k, v in person.items() if k != 'application_date'}),
+            row(external_id='TP-78', inn=SOLE, ogrn=SOLE_OGRN, company_name='ИП Тестов Т. Т.')]
+    batch = upload(api, csv_bytes(rows)).json()
+    assert (batch['validRows'], batch['errorRows']) == (1, 1)
+    assert by_row(batch)[2] == {'row': 2, 'status': 'error', 'action': None, 'errors': [PERSON_INN], 'warnings': [], 'data': {}}
+    land = upload(api, csv_bytes([{**person, 'event_type': 'land_application', 'value_unit': 'га', 'requested_value': '0,1'},
+                                  {**person, 'event_type': 'land_application', 'company_name': 'ООО «Тестовый завод»', 'value_unit': 'га',
+                                   'requested_value': '0,1', 'external_id': 'L-2', 'address': 'г. Ревда, промзона'}], header=HEADER[:-1]),
+                  source='municipalities', template='municipal').json()
+    assert (land['validRows'], land['errorRows']) == (1, 1) and by_row(land)[2]['errors'] == [PERSON_NAME] and by_row(land)[2]['data'] == {}
+    with api.app.state.sessions() as db:
+        stored = ' '.join(json.dumps(r.data, ensure_ascii=False) for r in db.scalars(select(ImportRowRecord)))
+    assert 'Тестович' not in stored and 'кв. 3' not in stored
+
+
+def test_cleared_example_numbers_do_not_make_events(client):
+    api, _ = client
+    text_csv = api.get('/api/imports/templates/municipal.csv').content.decode('utf-8-sig')
+    records = list(csv.DictReader(io.StringIO(text_csv), delimiter=';'))
+    assert len(records) == 2
+    data = csv_bytes([{**r, 'external_id': ''} for r in records], header=list(records[0]))
+    batch = upload(api, data, source='municipalities', template='municipal').json()
+    assert (batch['validRows'], batch['errorRows']) == (0, 2)
+    assert all(r['errors'] == [EXAMPLE_ERROR] for r in batch['rows'])
+    assert confirm(api, batch['id']).status_code == 409 and events(api, 'municipalities')['total'] == 0
+
+
+def test_other_regions_are_refused_and_unknown_towns_go_to_review(client):
+    api, _ = client
+    rosseti = checker('rosseti')
+    for address in ('Челябинская область, г. Копейск, ул. Ленина, 1', '454000, Челябинская обл., г. Копейск', 'г. Москва, ул. Тверская, 1'):
+        _, errors, _ = rosseti(**row(municipality='', address=address))
+        assert len(errors) == 1 and errors[0].startswith('объект в другом регионе'), address
+    assert rosseti(**row(municipality='Пермский край'))[1][0].startswith('объект в другом регионе (Пермский край)')
+    sessions = api.app.state.sessions
+    set_card(sessions, 'INV-0254', inn=INN, city='Ревда')
+    rows = [row(municipality='', address='г. Копейск, ул. Ленина, 1'),
+            row(external_id='Z-2', municipality='', address='Челябинская область, г. Копейск, ул. Ленина, 1',
+                cadastral_number='74:30:0000000:1')]
+    batch = upload(api, csv_bytes(rows)).json()
+    assert (batch['validRows'], batch['errorRows']) == (1, 1)
+    assert any('«Копейск» из адреса не найден' in w for w in by_row(batch)[2]['warnings'])
+    assert any('другого региона' in e for e in by_row(batch)[3]['errors'])
+    confirm(api, batch['id'])
+    counts = link_pending_events(sessions)
+    assert counts['linked'] == 0
+    # Only a suggestion for the analyst: the INN matches, the place is not known.
+    linked = api.get('/api/candidates/INV-0254/events').json()
+    assert [e['candidates'] for e in linked] == [[{'id': 'INV-0254', 'confidence': 'manual_review'}]]
+    with sessions() as db:
+        event = db.scalar(select(EventRecord))
+        assert (event.municipality, event.processing_status) == ('Копейск', 'review')
+
+
+def test_contacts_in_free_text_and_links_are_not_kept(client):
+    api, _ = client
+    rows = [row(description='Звонить (343) 123-45-67, контакт Примеров С.С., тел 7 912 123 45 67 доб. 12, mail contact@mail.test',
+                status='Ответственный: Образцов П. П.', source_url='https://x.test/z?email=contact%40mail.test&id=1')]
+    batch = upload(api, csv_bytes(rows)).json()
+    data = batch['rows'][0]['data']
+    assert data['description'] == 'Звонить [телефон], контакт [ФИО], тел [телефон], mail [e-mail]'
+    assert data['status'] == 'Ответственный: [ФИО]' and data['source_url'] == 'https://x.test/z'
+    assert {'Описание: телефон, e-mail или ФИО заменены, они не сохраняются', 'Ссылка: e-mail или телефон из ссылки не сохраняются'} <= set(
+        batch['rows'][0]['warnings'])
+    confirm(api, batch['id'])
+    event = events(api)['items'][0]
+    detail = json.dumps(api.get(f'/api/events/{event["id"]}').json(), ensure_ascii=False)
+    for secret in ('123-45-67', '912', 'Примеров', 'Образцов', 'contact%40', '@'):
+        assert secret not in detail, secret

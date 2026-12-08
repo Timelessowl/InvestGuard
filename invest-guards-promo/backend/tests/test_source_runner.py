@@ -230,12 +230,13 @@ def test_stale_runs_are_closed(database_url):
 def test_import_rows_are_validated_and_stored(database_url):
     config = load_config()
     template, titles, today = config.find('rosseti'), {'engineering_connection': 'Заявка на техприсоединение'}, date(2026, 12, 1)
-    good, errors, _ = check_row({'external_id': 'Z-1', 'event_type': 'engineering_connection', 'inn': '0000001011', 'ogrn': '1020000000019',
+    # Not the template example identifiers: an example row is refused even with its number changed.
+    good, errors, _ = check_row({'external_id': 'Z-1', 'event_type': 'engineering_connection', 'inn': '0000003019', 'ogrn': '1020000000305',
                                  'municipality': 'Ревда', 'application_date': '01.10.2026', 'requested_value': '2 000,5', 'value_unit': 'квт',
                                  'cadastral_number': '66:21:0101001:15', 'source_url': 'https://rosseti.test/1'}, template, config, titles, today)
     assert errors == [] and good.municipality == 'Ревда' and str(good.value) == '2000.5' and good.value_unit == 'кВт'
     assert good.event_date.isoformat() == '2026-10-01' and good.external_id == 'engineering_connection:Z-1'
-    assert good.raw['requested_value'] == '2 000,5' and good.location_precision == 'municipality'
+    assert good.raw['requested_value'] == '2000.5' and good.location_precision == 'municipality'
     item, errors, warnings = check_row({'event_type': 'bogus', 'inn': '0000001012', 'municipality': 'Нью-Йорк', 'event_date': '2026/10/01',
                                         'requested_value': 'много', 'cadastral_number': '66-21', 'source_url': 'javascript:alert(1)'},
                                        template, config, titles, today)

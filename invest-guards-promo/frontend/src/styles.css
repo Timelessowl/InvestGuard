@@ -2399,6 +2399,11 @@ mark {
   gap: 10px;
   padding-top: 4px;
 }
+.import-consent-note {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+}
 .import-consent {
   display: flex;
   align-items: start;

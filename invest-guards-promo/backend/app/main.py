@@ -297,8 +297,8 @@ def create_app(database_url=None, llm_transport=None, fetch_transport=None, llm_
 
     @app.post('/api/imports', response_model=ImportBatchDetail, status_code=201,
               description='Проверяет CSV и сохраняет его во временную партию: в события ничего не пишется до подтверждения. '
-                          'Тело — CSV как есть (text/csv, UTF-8 или Windows-1251). Тот же файл для того же источника и шаблона '
-                          'возвращает прежнюю партию (200, reused: true).',
+                          'Тело — CSV как есть (text/csv, UTF-8 или Windows-1251). Тот же файл для того же источника и шаблона, '
+                          'пока его партия ждёт подтверждения, возвращает её, проверенную заново (200, reused: true).',
               openapi_extra={'requestBody': {'required': True, 'content': {'text/csv': {'schema': {'type': 'string'}}}}})
     async def import_upload(request: Request, response: Response, source_id: str = Query(alias='sourceId', max_length=100),
                             template: str | None = Query(None, max_length=64), filename: str | None = Query(None, max_length=255)):

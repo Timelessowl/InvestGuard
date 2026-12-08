@@ -31,6 +31,7 @@ const template = {
   ],
   eventTypes: [
     { code: "engineering_refusal", title: "Отказ в присоединении", polarity: "negative", requires: [["inn", "ogrn"], ["event_date"]] },
+    { code: "land_application", title: "Заявка на земельный участок", polarity: "positive", requires: [], units: ["га", "м²"] },
   ],
   sources: [{ id: "rosseti-ural", name: "Россети Урал" }],
   downloadUrl: "/api/imports/templates/rosseti.csv",
@@ -50,6 +51,7 @@ describe("external data import", () => {
   it("parses templates and batches, tolerating unknown statuses", () => {
     const catalog = importTemplatesSchema.parse({ templates: [template], maxBytes: 5242880, maxRows: 20000 });
     expect(catalog.templates[0].eventTypes[0].recommends).toEqual([]);
+    expect(catalog.templates[0].eventTypes[0].units).toEqual([]);
     expect(importBatchSchema.parse({ ...batch, status: "strange" }).status).toBe("failed");
     const detail = importBatchDetailSchema.parse({ ...batch, rows: [{ ...rows[0], status: "odd", action: "merge" }], rowsTotal: 3 });
     expect(detail.rows[0].status).toBe("error");
@@ -87,6 +89,9 @@ describe("external data import", () => {
     const facts = rowFacts(detail.rows[0], { engineering_refusal: "Отказ в присоединении" });
     expect(facts).toMatchObject({ type: "Отказ в присоединении", ids: "ИНН 0000001011", place: "Ревда", date: "01.12.2026", value: "1500 кВт" });
     expect(rowFacts(detail.rows[2], {}).type).toBe("Новый тип");
+    // A private person's application keeps only the row number and the reason.
+    const person = importBatchDetailSchema.parse({ ...batch, rows: [{ row: 5, status: "error", action: null, errors: ["похоже на заявку физлица"], warnings: [], data: {} }] });
+    expect(rowFacts(person.rows[0], {})).toMatchObject({ type: "Данные строки не сохраняются", company: "—", ids: "" });
   });
   it("renders the preview with counters, row notes and confirmation", () => {
     const detail = importBatchDetailSchema.parse({ ...batch, rows, rowsTotal: 5, reused: true });
@@ -96,7 +101,10 @@ describe("external data import", () => {
     };
     const html = renderToStaticMarkup(createElement(ImportPreview, props));
     expect(html).toContain("Россети Урал · Электроснабжение");
-    expect(html).toContain("уже загружали");
+    expect(html).toContain("уже проверен и ждёт подтверждения");
+    // Before confirming the analyst learns that the data reaches an external AI service.
+    expect(html).toContain("GigaChat, внешний сервис");
+    expect(html).toContain("в том числе во внешнем ИИ-сервисе");
     expect(html).toContain("не сходится контрольная сумма ИНН");
     expect(html).toContain("повторяет строку 2");
     expect(html).toContain("Показать ещё (2)");
@@ -118,6 +126,7 @@ describe("external data import", () => {
     expect(templates).toContain('href="/api/imports/templates/rosseti.csv"');
     expect(templates).toContain("препятствие");
     expect(templates).toContain("Нужно: ИНН или ОГРН; Дата события");
+    expect(templates).toContain("Единицы: га, м²");
     const items = [importBatchSchema.parse({ ...batch, status: "confirmed", inserted: 2 }), importBatchSchema.parse({ ...batch, id: "b2", status: "failed", error: "Файл пустой" })];
     const history = renderToStaticMarkup(createElement(ImportHistory, { items, openId: "b2", busy: false, onOpen: () => {} }));
     expect(history).toContain("Загружено: новых 2");

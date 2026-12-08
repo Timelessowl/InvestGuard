@@ -103,6 +103,10 @@ export function requirementText(template: ImportTemplate, groups: string[][]) {
 /** Short facts of a staged row for the preview: type title, company, identifiers, place, date and value. */
 export function rowFacts(row: ImportRow, typeTitles: Record<string, string>) {
   const data = row.data;
+  // Nothing is kept of a private person's application but the row number and the reason.
+  if (row.status === "error" && !Object.keys(data).length) {
+    return { type: "Данные строки не сохраняются", company: "—", ids: "", place: "", date: "", value: "", status: "" };
+  }
   const date = data.event_date || data.application_date || "";
   const value = data.requested_value ? `${data.requested_value} ${data.value_unit ?? ""}`.trim() : "";
   const type = data.event_type ? (typeTitles[data.event_type] ?? data.event_type) : "Тип не указан";

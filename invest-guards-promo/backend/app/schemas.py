@@ -470,6 +470,8 @@ class ImportEventTypeInfo(BaseModel):
     requires: list[list[str]]
     recommends: list[str]
     description: str | None = None
+    # Units a value of this type may use in the template.
+    units: list[str] = []
 
 
 class ImportSourceRef(BaseModel):

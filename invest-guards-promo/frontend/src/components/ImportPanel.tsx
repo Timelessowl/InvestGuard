@@ -105,7 +105,7 @@ export default function ImportPanel({ requestedSource }: { requestedSource: { id
         template: result.template, rows: result.totalRows, valid: result.validRows, errors: result.errorRows,
         duplicates: result.duplicateRows, reused: result.reused,
       });
-      notify(result.reused ? "Этот файл уже загружали: показан прежний результат" : `Файл проверен. ${batchResult(result)}`);
+      notify(result.reused ? "Этот файл уже ждёт подтверждения: проверка обновлена" : `Файл проверен. ${batchResult(result)}`);
     } catch {
       track("import_upload_failed", { template });
     } finally {
@@ -300,7 +300,11 @@ export function ImportPreview(props: PreviewProps) {
           <X size={18} aria-hidden="true" />
         </button>
       </div>
-      {batch.reused && <p className="import-note">Этот файл уже загружали для этого источника: показан прежний результат, дублей не будет.</p>}
+      {batch.reused && (
+        <p className="import-note">
+          Этот файл уже проверен и ждёт подтверждения: показана та же партия, проверка обновлена по загруженным с тех пор событиям.
+        </p>
+      )}
       {batch.status === "failed" ? (
         <p className="inline-error" role="alert">
           <CircleAlert size={18} aria-hidden="true" /> {batch.error ?? "Файл не принят"}
@@ -407,10 +411,15 @@ export function ImportPreview(props: PreviewProps) {
       )}
       {batch.status === "validated" && (
         <div className="import-actions">
+          <p className="helper import-consent-note">
+            Загруженные события станут доказательствами в карточках, а карточки видит ИИ-ассистент — GigaChat, внешний сервис.
+            Если соглашение запрещает передавать сведения третьим лицам или внешним сервисам, не загружайте файл.
+          </p>
           <label className="import-consent">
             <input type="checkbox" checked={allowed} disabled={busy || !canConfirm(batch)} onChange={(event) => props.onAllowed(event.target.checked)} />
             <span>
-              Организация разрешила передавать и использовать эти сведения (соглашение об обмене данными или открытый источник)
+              Организация разрешила передавать и использовать эти сведения, в том числе во внешнем ИИ-сервисе (соглашение об обмене данными
+              или открытый источник)
             </span>
           </label>
           <div className="inline-actions">
@@ -458,6 +467,9 @@ export function TemplateList({ templates }: { templates: ImportTemplate[] }) {
                     <code>{type.code}</code> {type.title}
                     {type.polarity === "negative" && <span className="badge status-rejected">препятствие</span>}
                     {type.requires.length > 0 && <span className="table-secondary">Нужно: {requirementText(template, type.requires)}</span>}
+                    {type.units.length > 0 && type.units.join() !== template.units.join() && (
+                      <span className="table-secondary">Единицы: {type.units.join(", ")}</span>
+                    )}
                   </li>
                 ))}
               </ul>
