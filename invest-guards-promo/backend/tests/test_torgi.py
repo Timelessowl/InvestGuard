@@ -174,7 +174,8 @@ class FakeTorgi:
                                                  'data': files})
             for day, entries in self.days[name].items():
                 if url == self.file_url(name, day):
-                    return httpx.Response(200, json={'listObjects': entries})
+                    # None: a day without records, which the portal gives as {}
+                    return httpx.Response(200, json={} if entries is None else {'listObjects': entries})
         if url in self.docs:
             return httpx.Response(200, json=self.docs[url])
         return httpx.Response(404, json={'status': 404, 'error': 'Not Found'})
@@ -289,6 +290,24 @@ def test_repeated_processing_changes_nothing(database_url, pauses, clock):
             assert db.scalar(text('SELECT count(*) FROM land_lots')) == 3
             assert db.scalar(text('SELECT count(*) FROM land_lot_events')) == 3
             assert not list(db.scalars(select(EventVersionRecord)))
+
+
+
+def test_empty_day_files_are_read_as_empty(database_url, pauses, clock):
+    fake = FakeTorgi()
+    first_day(fake)
+    empty = [('notice', '20261206'), ('protocol', '20261205'), ('contract', '20261205')]
+    for name, day in empty:
+        fake.days[name][day] = None
+    with api_client(make_api(database_url, fake)) as api:
+        result = run(api)
+        assert result['status'] == 'ok' and result['error'] is None
+        assert all(fake.file_url(name, day) in fake.requests for name, day in empty)
+        assert {(N1, 1), (N1, 2), (N2, 1)} <= set(lots(api))
+        # The position moves past an empty file: the next run does not read it again.
+        fake.requests.clear()
+        assert run(api)['status'] == 'ok'
+        assert not any(fake.file_url(name, day) in fake.requests for name, day in empty)
 
 
 def test_lot_change_winner_and_contract(database_url, pauses, clock):

@@ -282,7 +282,8 @@ class TorgiAdapter(SourceAdapter):
         if not self.budget():
             return
         listing = self.get(url)
-        entries = listing.get('listObjects') if isinstance(listing, dict) else None
+        # A day without records comes as {} (seen in the contract set for 01.11.2026): an empty file, not a schema change.
+        entries = ([] if listing == {} else listing.get('listObjects')) if isinstance(listing, dict) else None
         if not isinstance(entries, list):
             raise SourceDataError(f'Файл открытых данных без listObjects ({name}): схема изменилась.')
         since = moment(position['since'])
