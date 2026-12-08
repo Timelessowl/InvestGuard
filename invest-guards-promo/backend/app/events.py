@@ -8,15 +8,16 @@ from dataclasses import asdict, replace
 from datetime import datetime, timezone
 from decimal import Decimal
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.dialects.postgresql import insert
 
 from .common import normalize_company
-from .database import CandidateEventRecord, CandidateRecord, EventRecord, EventTypeRecord, EventVersionRecord
+from .database import CandidateEventRecord, CandidateRecord, EventRecord, EventTypeRecord, EventVersionRecord, WatchlistOrgRecord
 from .focus import valid_inn
 from .geo import canonical_municipality
 from .schemas import EventDetail, EventOut, EventPage, EventType
 from .service import NotFound, candidate_number
+from .watchlist import listed_inns
 
 log = logging.getLogger(__name__)
 PRECISIONS = {'exact', 'address', 'municipality'}
@@ -195,7 +196,7 @@ def links_for(db, event_ids):
     return links
 
 
-def event_out(record, types, links):
+def event_out(record, types, links, flagged=frozenset()):
     kind = types.get(record.event_type)
     return EventOut(id=record.id, sourceId=record.source_id, externalId=record.external_id, type=record.event_type,
                     typeTitle=kind.title if kind else record.event_type, category=kind.category if kind else 'other',
@@ -206,7 +207,7 @@ def event_out(record, types, links):
                     value=float(record.value) if record.value is not None else None, valueUnit=record.value_unit,
                     metrics=record.metrics or [], url=record.url, collectedAt=iso(record.collected_at), updatedAt=iso(record.updated_at),
                     lastSeenAt=iso(record.last_seen_at), processingStatus=record.processing_status,
-                    processingReason=record.processing_reason, candidates=links.get(record.id, []))
+                    processingReason=record.processing_reason, candidates=links.get(record.id, []), watchlist=record.inn in flagged)
 
 
 def type_index(db):
@@ -226,8 +227,13 @@ def folded(column):
     return func.lower(func.translate(column, UPPER, LOWER))
 
 
+def listed(db, records):
+    """INNs of the given events that are on the important organisations list."""
+    return listed_inns(db, {r.inn for r in records})
+
+
 def list_events(db, types=None, inn=None, company=None, municipality=None, source=None, processing=None, candidate=None,
-                date_from=None, date_to=None, limit=50, offset=0):
+                date_from=None, date_to=None, limit=50, offset=0, watchlist=None):
     conditions = []
     if types:
         conditions.append(EventRecord.event_type.in_(types))
@@ -251,20 +257,24 @@ def list_events(db, types=None, inn=None, company=None, municipality=None, sourc
         conditions.append(EventRecord.event_date >= date_from)
     if date_to:
         conditions.append(EventRecord.event_date <= date_to)
+    if watchlist is not None:
+        on_list = EventRecord.inn.in_(select(WatchlistOrgRecord.inn))
+        conditions.append(on_list if watchlist else or_(EventRecord.inn.is_(None), ~on_list))
     limit = max(1, min(limit, 200))
     total = db.scalar(select(func.count()).select_from(EventRecord).where(*conditions))
     records = list(db.scalars(select(EventRecord).where(*conditions)
                               .order_by(EventRecord.event_date.desc().nulls_last(), EventRecord.id.desc()).limit(limit).offset(offset)))
     links = links_for(db, [r.id for r in records])
     types_by_code = type_index(db)
-    return EventPage(items=[event_out(r, types_by_code, links) for r in records], total=total, limit=limit, offset=offset)
+    flagged = listed(db, records)
+    return EventPage(items=[event_out(r, types_by_code, links, flagged) for r in records], total=total, limit=limit, offset=offset)
 
 
 def get_event(db, event_id):
     record = db.get(EventRecord, event_id)
     if not record:
         raise NotFound('Событие не найдено.')
-    base = event_out(record, type_index(db), links_for(db, [record.id]))
+    base = event_out(record, type_index(db), links_for(db, [record.id]), listed(db, [record]))
     rows = db.execute(select(CandidateEventRecord, CandidateRecord.payload['company'].astext)
                       .join(CandidateRecord, CandidateRecord.number == CandidateEventRecord.candidate_number)
                       .where(CandidateEventRecord.event_id == record.id).order_by(CandidateEventRecord.created_at))
@@ -286,4 +296,5 @@ def candidate_events(db, candidate_id):
                               .order_by(EventRecord.event_date.asc().nulls_last(), EventRecord.id)))
     links = links_for(db, [r.id for r in records])
     types_by_code = type_index(db)
-    return [event_out(r, types_by_code, links) for r in records]
+    flagged = listed(db, records)
+    return [event_out(r, types_by_code, links, flagged) for r in records]
