@@ -253,7 +253,7 @@ def load_config(path=None):
         if extra:
             raise ValueError(f'import_templates.json: в примере шаблона {template.code} лишние колонки {sorted(extra)}')
     for source in json.loads((ROOT / 'seed/sources.json').read_text()):
-        if source.get('kind') == 'import':
+        if accepts_files(source):
             allowed = (source.get('options') or {}).get('templates')
             if not allowed or any(code not in codes for code in allowed):
                 raise ValueError(f'sources.json: у источника {source["id"]} нет шаблонов импорта или шаблон неизвестен')
@@ -271,6 +271,11 @@ def max_rows():
 
 def size_label(limit):
     return f'{limit / 1048576:.3g} МБ' if limit >= 1048576 else f'{math.ceil(limit / 1024)} КБ'
+
+
+def accepts_files(payload):
+    """Import sources and the sources collected on schedule that also take their export as a file (ЕГРЗ)."""
+    return payload.get('kind') == 'import' or bool(source_templates(payload))
 
 
 def source_templates(payload):
@@ -413,8 +418,9 @@ def scrub_row(values):
     return warnings
 
 
-def parse_file(data, template):
-    """Rows of a CSV file with their cleaned values; the file as a whole fails with ImportFileError."""
+def parse_file(data, template, empty_ok=False):
+    """Rows of a CSV file with their cleaned values; the file as a whole fails with ImportFileError. empty_ok: a header
+    without rows is an empty file, not an error (a day without records in the register)."""
     try:
         content, encoding = watchlist.decode(data)
     except watchlist.WatchlistError as error:
@@ -449,7 +455,7 @@ def parse_file(data, template):
             rows.append(row)
     except csv.Error as error:
         raise ImportFileError(f'Файл не разбирается как CSV около строки {reader.line_num}: проверьте кавычки.') from error
-    if not rows:
+    if not rows and not empty_ok:
         raise ImportFileError('После заголовка нет ни одной строки с данными.')
     return ParsedFile(rows=rows, encoding=encoding, delimiter=watchlist.DELIMITER_NAMES[delimiter], missing=missing)
 
@@ -848,9 +854,9 @@ def upload(db, source_id, template_code, filename, data):
     if source is None:
         raise NotFound('Источник не найден.')
     name = source.payload.get('name', source_id)
-    if source.payload.get('kind') != 'import':
-        raise Conflict(f'Источник «{name}» не принимает загрузку файлов: его данные собираются автоматически.')
     config, allowed = load_config(), source_templates(source.payload)
+    if not accepts_files(source.payload):
+        raise Conflict(f'Источник «{name}» не принимает загрузку файлов: его данные собираются автоматически.')
     code = template_code or (allowed[0] if allowed else None)
     template = config.find(code) if code in allowed else None
     if template is None:
@@ -956,7 +962,7 @@ def cancel(db, batch_id):
 def templates_info(db):
     config, titles = load_config(), type_titles(db)
     polarity = dict(db.execute(select(EventTypeRecord.code, EventTypeRecord.polarity)).all())
-    sources = [r.payload for r in db.scalars(select(SourceRecord).order_by(SourceRecord.id)) if r.payload.get('kind') == 'import']
+    sources = [r.payload for r in db.scalars(select(SourceRecord).order_by(SourceRecord.id)) if accepts_files(r.payload)]
     result = []
     for template in config.templates:
         # The register export is loaded as it is: its columns are checked by the header, the rules of 'events' rows do not apply.

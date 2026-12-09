@@ -168,6 +168,14 @@ class SourceAdapter(ABC):
         possibly in an earlier partial run continued by cursor: records with last_seen_at < started_at disappeared."""
 
     def request_json(self, url, params=None, *, attempts=None, headers=None, timeout=None):
+        response = self.request(url, params, attempts=attempts, headers=headers, timeout=timeout)
+        try:
+            return response.json()
+        except ValueError as failure:
+            raise SourceDataError('Источник вернул некорректный JSON.') from failure
+
+    def request(self, url, params=None, *, attempts=None, headers=None, timeout=None):
+        """GET with retries on network errors, 5xx and 429; returns the response of a 2xx/3xx answer."""
         # 1 means a single request without retries; 0 or less would make no request at all.
         attempts = max(1, attempts or env_int('SOURCE_RETRY_ATTEMPTS', 3))
         max_wait = env_int('SOURCE_MAX_RETRY_AFTER', 300)
@@ -202,8 +210,5 @@ class SourceAdapter(ABC):
                 continue
             if code >= 400:
                 raise SourceDataError(f'HTTP {code}')
-            try:
-                return response.json()
-            except ValueError as failure:
-                raise SourceDataError('Источник вернул некорректный JSON.') from failure
+            return response
         raise error

@@ -113,6 +113,7 @@ def list_sources(db):
     states = {state.source_id: state for state in db.scalars(select(SyncStateRecord))}
     hiring = hiring_stats(db)
     from .construction import construction_stats
+    from .imports import accepts_files
     from .land import land_stats
     lots = land_stats(db)
     projects = construction_stats(db)
@@ -132,7 +133,8 @@ def list_sources(db):
             'lastCheck': {'ok': state.last_check_ok, 'message': state.last_check_message, 'checkedAt': state.last_check_at.isoformat()}
             if state and state.last_check_at else None, 'hiring': hiring.get(record.id),
             'land': lots.get(record.id, {}) if record.payload.get('kind') == 'torgi' else None,
-            'construction': projects.get(record.id, {}) if 'egrz' in (record.payload.get('options') or {}).get('templates', []) else None}))
+            'construction': projects.get(record.id, {}) if 'egrz' in (record.payload.get('options') or {}).get('templates', []) else None,
+            'acceptsFiles': accepts_files(record.payload)}))
     return result
 
 

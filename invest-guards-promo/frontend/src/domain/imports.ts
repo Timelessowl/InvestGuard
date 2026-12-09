@@ -55,7 +55,7 @@ export function importSources(sources: DataSource[], templates: ImportTemplate[]
     return index < 0 ? templates.length : index;
   };
   return sources
-    .filter((source) => source.kind === "import")
+    .filter((source) => source.kind === "import" || source.acceptsFiles)
     .sort((a, b) => position(a.id) - position(b.id) || a.name.localeCompare(b.name, "ru"));
 }
 

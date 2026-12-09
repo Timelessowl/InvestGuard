@@ -74,8 +74,14 @@ describe("external data import", () => {
     expect(templatesForSource(catalog.templates, "rosseti-ural")).toHaveLength(1);
     expect(templatesForSource(catalog.templates, "gas-supply")).toHaveLength(0);
     const source = { id: "x", name: "X", category: "", schedule: "", documents: 0, lastRun: "", status: "active", share: 0 };
-    const list = [sourceSchema.parse({ ...source, kind: "import" }), sourceSchema.parse({ ...source, id: "rss" })];
-    expect(importSources(list).map((item) => item.id)).toEqual(["x"]);
+    const list = [
+      sourceSchema.parse({ ...source, kind: "import" }),
+      sourceSchema.parse({ ...source, id: "rss" }),
+      // A collected source that also takes its export as a file (ЕГРЗ).
+      sourceSchema.parse({ ...source, id: "egrz", kind: "egrz", acceptsFiles: true }),
+    ];
+    expect(importSources(list).map((item) => item.id)).toEqual(["x", "egrz"]);
+    expect(list[1].acceptsFiles).toBe(false);
     // Sources follow their first template: electricity before the universal template, then by name.
     const generic = { ...template, code: "generic", sources: [{ id: "agency", name: "Агентство" }, { id: "registers", name: "Другие" }] };
     const ordered = importTemplatesSchema.parse({ templates: [template, generic], maxBytes: 1, maxRows: 1 }).templates;
