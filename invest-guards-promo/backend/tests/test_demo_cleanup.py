@@ -20,7 +20,7 @@ def test_upgrade_removes_demo_cards_and_keeps_real_project_data(client):
 
     engine = make_engine(database_url)
     try:
-        # Reconstruct a database about to run migration 015 with both legacy sample formats.
+        # Cover an explicit demo outside the original seed IDs and an unmarked card within them.
         with engine.begin() as connection:
             connection.execute(text("DELETE FROM schema_versions WHERE version = '015_drop_demo_cards.sql'"))
             connection.execute(text("INSERT INTO candidates (number, payload) SELECT 900, "
@@ -41,12 +41,13 @@ def test_upgrade_removes_demo_cards_and_keeps_real_project_data(client):
                 "(254, :second, 'confirmed', 'rule')"
             ), {'first': event_ids[0], 'second': event_ids[1]})
 
+        surviving_ids = {'INV-0249', 'INV-0254'}
         for _ in range(2):
             with api_client(create_app(database_url, worker=False)) as upgraded:
                 assert all(upgraded.get(f'/api/candidates/{card_id}').status_code == 404
-                           for card_id in (old_ids - {'INV-0254'}) | {'INV-0900'})
+                           for card_id in (old_ids - surviving_ids) | {'INV-0900'})
                 assert upgraded.get(f'/api/candidates/{absorbed}').json()['mergedInto'] == kept
-                assert {card['id'] for card in upgraded.get('/api/candidates').json()} == {kept, reopened, 'INV-0254'}
+                assert {card['id'] for card in upgraded.get('/api/candidates').json()} == {kept, reopened} | surviving_ids
                 assert upgraded.get(f'/api/candidates/{reopened}/history').status_code == 200
                 assert upgraded.get('/api/analytics').json()['confirmationRate'] == '41%'
         with engine.connect() as connection:

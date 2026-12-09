@@ -1,11 +1,10 @@
 LOCK TABLE candidates IN SHARE ROW EXCLUSIVE MODE;
 
--- Older versions seeded six cards without necessarily storing their origin.
+-- Delete only cards explicitly marked as demo.
 CREATE TEMP TABLE demo_candidate_numbers ON COMMIT DROP AS
 SELECT number
 FROM candidates
-WHERE payload->>'origin' = 'demo'
-   OR (number IN (241, 246, 249, 254, 258, 261) AND payload->>'origin' IS NULL);
+WHERE payload->>'origin' = 'demo';
 
 -- Skip removed links in a merge chain. A surviving card without a surviving target returns to the queue.
 WITH RECURSIVE redirects AS (
