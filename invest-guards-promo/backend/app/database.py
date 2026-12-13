@@ -524,6 +524,7 @@ def initialize(engine):
         validate_hiring_config()
         validate_import_templates()
         validate_land_config()
+        validate_scoring_config()
         seeded =connection.execute(text("SELECT 1 FROM app_metadata WHERE key='demo_seed_v1'")).scalar()
         if seeded:
             return
@@ -578,6 +579,12 @@ def validate_land_config():
     # Property types and land use classes of auction lots: a broken file stops startup.
     from .land import load_config
     load_config()
+
+
+def validate_scoring_config():
+    # Weights, half-lives and barriers of lead scoring: a broken file or an unknown event type stops startup.
+    from .scoring.config import check_types, load_config
+    check_types(load_config(), [t['code'] for t in json.loads((ROOT / 'seed/event_types.json').read_text())])
 
 
 def insert_candidate(db, candidate):

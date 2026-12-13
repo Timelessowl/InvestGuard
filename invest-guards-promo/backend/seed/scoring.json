@@ -1,0 +1,200 @@
+{
+  "version": "2026-12-13.1",
+  "note": "Веса и пороги предварительные: перед включением в работу их калибруют на размеченной выборке решений аналитиков. Оценки 0–100 — аналитические баллы, а не вероятности.",
+  "categoryTitles": {
+    "hiring": "Кадры",
+    "site": "Земля и площадка",
+    "construction": "Строительство и документация",
+    "infrastructure": "Инженерные сети",
+    "equipment": "Оборудование",
+    "corporate": "Корпоративные события",
+    "news": "Публикации СМИ",
+    "manual": "Сведения аналитика",
+    "other": "Прочее"
+  },
+  "halfLifeDays": {
+    "hiring": 90,
+    "site": 365,
+    "construction": 540,
+    "infrastructure": 365,
+    "equipment": 180,
+    "corporate": 180,
+    "news": 180,
+    "manual": 180,
+    "other": 180
+  },
+  "categoryCaps": {
+    "hiring": 30,
+    "site": 35,
+    "construction": 45,
+    "infrastructure": 40,
+    "equipment": 30,
+    "corporate": 20,
+    "news": 35,
+    "manual": 15,
+    "other": 10
+  },
+  "repeatFactor": 0.5,
+  "linkConfidence": {
+    "confirmed": 1.0,
+    "probable": 0.7,
+    "text": 1.0
+  },
+  "reliability": {
+    "byKind": {
+      "torgi": 0.95,
+      "egrz": 0.95,
+      "import": 0.9,
+      "trudvsem": 0.8,
+      "hh": 0.75,
+      "derived": 0.75,
+      "rss": 0.65,
+      "dzen": 0.4,
+      "manual": 0.5
+    },
+    "byNewsCategory": {
+      "Федеральные СМИ": 0.75,
+      "Деловые СМИ": 0.75,
+      "Отраслевые порталы": 0.7,
+      "Региональные СМИ": 0.65,
+      "СМИ УрФО": 0.65,
+      "Городские СМИ": 0.6,
+      "Дзен": 0.4
+    },
+    "default": 0.6
+  },
+  "weights": {
+    "vacancy_growth": 12,
+    "vacancy_mass_hiring": 18,
+    "vacancy_new_municipality": 15,
+    "vacancy_production_launch": 22,
+    "land_lot_awarded": 25,
+    "land_contract_signed": 30,
+    "land_application": 20,
+    "project_expertise": 30,
+    "construction_permit": 35,
+    "commissioning_permit": 25,
+    "gpzu_issued": 20,
+    "land_use_changed": 18,
+    "planning_documentation": 15,
+    "urban_planning_document": 15,
+    "engineering_connection": 22,
+    "engineering_capacity_increase": 25,
+    "engineering_tu_issued": 20,
+    "engineering_contract_signed": 25,
+    "engineering_connected": 15,
+    "engineering_status_changed": 5,
+    "investment_equipment": 22,
+    "corporate_expansion": 15,
+    "other": 5
+  },
+  "news": {
+    "weight": 20,
+    "episodeDays": 7
+  },
+  "manual": {
+    "weight": 10
+  },
+  "bonuses": {
+    "perExtraSource": 5,
+    "maxSources": 15,
+    "perExtraCategory": 5,
+    "maxCategories": 15,
+    "sameMunicipality": 5
+  },
+  "barriers": {
+    "halfLifeDays": 365,
+    "othersShare": 0.3,
+    "resolvedFactor": 0.3,
+    "kindTitles": {
+      "power": "Электрическая мощность",
+      "connection": "Подключение к сетям",
+      "land": "Земельный участок",
+      "expertise": "Экспертиза проекта",
+      "admin": "Административные ограничения",
+      "relocation": "Перенос проекта в другой регион",
+      "other": "Прочее препятствие"
+    },
+    "types": {
+      "engineering_refusal": {"severity": 70, "kind": "connection"},
+      "engineering_contract_terminated": {"severity": 70, "kind": "connection"},
+      "engineering_suspended": {"severity": 45, "kind": "connection"},
+      "engineering_delay": {"severity": 40, "kind": "connection"},
+      "infrastructure_barrier": {"severity": 50, "kind": "connection"},
+      "project_expertise_negative": {"severity": 55, "kind": "expertise"}
+    },
+    "powerResources": ["electricity"],
+    "resolvedBy": {
+      "connection": ["engineering_contract_signed", "engineering_connected"],
+      "power": ["engineering_contract_signed", "engineering_connected"],
+      "expertise": ["project_expertise", "construction_permit"],
+      "land": ["land_lot_awarded", "land_contract_signed"]
+    },
+    "textPatterns": [
+      {"kind": "power", "severity": 45, "title": "Нехватка электрической мощности", "pattern": "(нехватк|дефицит|недостат|не хватает)\\w*\\s+(электро)?(энерго)?мощност"},
+      {"kind": "connection", "severity": 45, "title": "Отказ или задержка подключения к сетям", "pattern": "(отказ\\w*|не могут|не может|затягива\\w*|срыв\\w*)\\s+(\\w+\\s+){0,3}(подключ|присоедин|техприсоедин)"},
+      {"kind": "land", "severity": 40, "title": "Нет земельного участка", "pattern": "(отказ\\w*\\s+(\\w+\\s+){0,3}(в\\s+)?(предоставлен|выделен)\\w*\\s+(\\w+\\s+){0,2}(земельн|участ))|(не\\s+(могут|может)\\s+найти\\s+(\\w+\\s+){0,2}(площадк|участ))"},
+      {"kind": "admin", "severity": 35, "title": "Административные ограничения", "pattern": "(административн\\w+\\s+барьер|бюрократическ\\w+\\s+(препон|барьер|проволочк))"},
+      {"kind": "relocation", "severity": 60, "title": "Возможен перенос проекта в другой регион", "pattern": "(перенес\\w*|перенос\\w*|переве\\w*|уйд\\w*|переда\\w*)\\s+(\\w+\\s+){0,3}(в\\s+друг\\w+\\s+регион|за\\s+пределы\\s+(свердловской\\s+)?области|в\\s+соседн\\w+\\s+регион)"}
+    ]
+  },
+  "stageScores": {
+    "Анонс": 20,
+    "Подготовка": 40,
+    "Проектирование": 60,
+    "Строительство": 80,
+    "Запуск": 100
+  },
+  "urgency": {
+    "recencyPoints": 50,
+    "recencyHalfLifeDays": 30,
+    "barrierShare": 0.35,
+    "stagePoints": {
+      "Анонс": 15,
+      "Подготовка": 25,
+      "Проектирование": 20,
+      "Строительство": 10,
+      "Запуск": 0
+    },
+    "unknownStagePoints": 10
+  },
+  "evidence": {
+    "maxPerSource": 0.95,
+    "innBonus": 5,
+    "placeConflictPenalty": 15
+  },
+  "regionalEffect": {
+    "othersShare": 0.25,
+    "measures": {
+      "money": {"title": "Объём инвестиций", "thresholds": [[100000000, 30], [500000000, 50], [1000000000, 65], [5000000000, 85], [10000000000, 100]]},
+      "jobs": {"title": "Рабочие места", "thresholds": [[20, 30], [50, 50], [100, 65], [300, 85], [1000, 100]]},
+      "power": {"title": "Запрошенная мощность", "thresholds": [[150, 25], [670, 40], [1000, 50], [5000, 70], [10000, 85], [50000, 100]]},
+      "area": {"title": "Площадь участка", "thresholds": [[5000, 25], [10000, 40], [50000, 60], [100000, 75], [500000, 90]]}
+    },
+    "units": {
+      "кВт": ["power", 1],
+      "МВт": ["power", 1000],
+      "м²": ["area", 1],
+      "кв. м": ["area", 1],
+      "га": ["area", 10000],
+      "раб. мест": ["jobs", 1],
+      "рабочих мест": ["jobs", 1],
+      "руб.": ["money", 1],
+      "руб": ["money", 1],
+      "₽": ["money", 1]
+    },
+    "moneyTypes": ["investment_equipment", "corporate_expansion", "other"]
+  },
+  "leadCategories": [
+    {"code": "new_project", "title": "Новый проект", "types": ["land_lot_awarded", "land_contract_signed", "land_application", "gpzu_issued", "construction_permit", "project_expertise"], "signalTypes": ["Новый объект"], "projectWords": ["нов", "строительств"]},
+    {"code": "expansion", "title": "Расширение", "types": ["vacancy_growth", "vacancy_new_municipality", "engineering_capacity_increase", "corporate_expansion"], "signalTypes": ["Расширение производства"], "projectWords": ["расширен", "реконструкц"]},
+    {"code": "modernization", "title": "Модернизация", "types": ["investment_equipment"], "signalTypes": ["Модернизация", "Новая технология", "Импортозамещение"], "projectWords": ["модерниз", "техперевоору", "техническое перевооружение"]},
+    {"code": "site_search", "title": "Поиск площадки", "types": ["land_application", "land_lot_awarded", "land_contract_signed"], "unlessTypes": ["construction_permit", "commissioning_permit"]},
+    {"code": "construction_prep", "title": "Подготовка строительства", "types": ["gpzu_issued", "project_expertise", "planning_documentation", "land_use_changed", "urban_planning_document", "engineering_tu_issued", "engineering_connection", "construction_permit"], "unlessTypes": ["commissioning_permit"]},
+    {"code": "jobs", "title": "Создание рабочих мест", "types": ["vacancy_mass_hiring", "vacancy_production_launch", "vacancy_growth", "vacancy_new_municipality"], "measures": ["jobs"]},
+    {"code": "infrastructure_barriers", "title": "Инфраструктурные препятствия", "barrierKinds": ["power", "connection"]},
+    {"code": "refusal_risk", "title": "Риск отказа от проекта", "minBarrier": 70, "barrierKinds": ["relocation"]},
+    {"code": "manual_review", "title": "Ручная проверка", "maxEvidence": 40, "placeConflict": true, "onlyProbable": true}
+  ],
+  "maxStoredFactors": 60
+}

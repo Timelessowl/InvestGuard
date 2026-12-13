@@ -8,6 +8,7 @@ from .linking import link_pending_events
 from .llm import LlmClient
 from .net import http_client
 from .pipeline import process_pending
+from .scoring import explain_new, refresh_cards
 from .sources.runner import due_sources, mark_stale_runs, sync_source
 from .vacancies import VACANCY_KINDS, jobs
 from .watchlist import sync_file
@@ -16,7 +17,7 @@ log = logging.getLogger(__name__)
 
 
 def tick(sessions, llm, http, batch, focus=None):
-    """Important organisations file, then due sources, AI processing of documents and rule-based linking of events."""
+    """Important organisations file, then due sources, AI processing of documents, rule-based linking of events and lead scoring."""
     sync_file(sessions)
     kinds = tuple(k.strip() for k in os.environ.get('SOURCE_KINDS', 'rss').split(',') if k.strip())
     with sessions() as db:
@@ -48,6 +49,14 @@ def tick(sessions, llm, http, batch, focus=None):
     linked = link_pending_events(sessions, focus=focus)
     if linked['processed']:
         log.info('Event linking: %s', linked)
+    # Assessments of changed cards, and of every card once a day for the decay of old facts.
+    try:
+        scored = refresh_cards(sessions)
+        if scored['refreshed']:
+            log.info('Lead scoring: %s', scored)
+        explain_new(sessions, llm)
+    except Exception:
+        log.exception('Lead scoring failed')
 
 
 def run_forever(sessions, llm, http, stop: threading.Event, interval=None, batch=None, focus=None):
