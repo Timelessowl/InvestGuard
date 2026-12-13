@@ -31,6 +31,8 @@ InvestGuard (в интерфейсе — «ИнвестСигнал») разр�
 - Карта инвестиционных проектов, экспорт одобренных карточек в CSV.
 - Перечень важных организаций от министерства: метки в очереди и карточке, страница со сводкой по каждой организации.
 - Импорт CSV от ресурсоснабжающих организаций, муниципалитетов и ведомств: шаблоны, проверка строк, предпросмотр, подтверждение аналитиком.
+- Оценка инвестиционных намерений и препятствий по правилам (`backend/app/scoring/`, веса — `seed/scoring.json`): шесть оценок 0–100 или «нет данных», вклад каждого факта, категории лида, препятствия; ИИ только поясняет со ссылками на факты.
+- Лента событий с решениями аналитика, карточка проекта с признаками намерения, препятствиями и историей активности, фильтры очереди и карты по оценке, аналитика по данным БД (`/api/analytics/live`), smoke-тесты Playwright.
 - ГИС Торги из официальных открытых данных torgi.gov.ru: лоты по земле и нежилой недвижимости области, классы назначения по ВРИ, итоги и договоры. С компанией связываются только победитель или сторона договора — юрлицо с ИНН; жилая застройка — контекст.
 
 ## Ключевые файлы
@@ -38,10 +40,11 @@ InvestGuard (в интерфейсе — «ИнвестСигнал») разр�
 Пути от `invest-guards-promo/`:
 
 - `backend/app/collectors.py`, `pipeline.py`, `database.py`, `schemas.py`, `service.py`, `main.py`
-- `backend/app/focus.py`, `risk.py`, `agent.py`, `worker.py`, `watchlist.py`, `imports.py`, `land.py`, `sources/torgi.py`
-- `backend/seed/sources.json`, `event_types.json`, `import_templates.json`, `land_use_categories.json`, `backend/migrations/*.sql`
+- `backend/app/focus.py`, `risk.py`, `agent.py`, `worker.py`, `watchlist.py`, `imports.py`, `land.py`, `analytics.py`, `sources/torgi.py`, `scoring/`
+- `backend/seed/sources.json`, `event_types.json`, `import_templates.json`, `land_use_categories.json`, `scoring.json`, `backend/migrations/*.sql`
 - `frontend/src/domain/models.ts`, `frontend/src/services/repository.ts`
-- `frontend/src/pages/SourcesPage.tsx`, `QueuePage.tsx`, `WatchlistPage.tsx`, `frontend/src/components/CandidateDialog.tsx`, `ImportPanel.tsx`, `LandLotsPanel.tsx`
+- `frontend/src/pages/SourcesPage.tsx`, `QueuePage.tsx`, `EventsPage.tsx`, `WatchlistPage.tsx`, `frontend/src/components/CandidateDialog.tsx`, `IntentFactors.tsx`, `BarriersPanel.tsx`, `EventTimeline.tsx`, `ImportPanel.tsx`, `LandLotsPanel.tsx`
+- `frontend/src/domain/assessment.ts`, `eventFeed.ts`, `frontend/e2e/*.spec.ts`
 - `README.md`
 
 ## Общие требования к разработке
@@ -89,6 +92,7 @@ DATABASE_URL=postgresql+psycopg://postgres@127.0.0.1:5432/postgres AUTH_PASSWORD
 
 cd ../frontend
 npm ci && npm run typecheck && npm test
+npm run test:browser:install && npm run test:e2e   # smoke-тесты интерфейса, API подменён
 ```
 
 Для проверки интерфейса в браузере передай логин прокси Vite: `API_PROXY_TARGET=http://poc_user:<AUTH_PASSWORD>@127.0.0.1:<порт API> npx vite --host 127.0.0.1 --port <порт>`. Прокси сам входит в API. Логин и пароль в адрес страницы (`http://user:pass@…`) не вставляй: встроенный браузер на каждый такой переход просит подтверждения у пользователя.

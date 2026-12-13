@@ -6,6 +6,7 @@ import { Spinner } from "../components/ui";
 
 const QueuePage = lazy(() => import("../pages/QueuePage"));
 const SourcesPage = lazy(() => import("../pages/SourcesPage"));
+const EventsPage = lazy(() => import("../pages/EventsPage"));
 const WatchlistPage = lazy(() => import("../pages/WatchlistPage"));
 const MapPage = lazy(() => import("../pages/MapPage"));
 const AnalyticsPage = lazy(() => import("../pages/AnalyticsPage"));
@@ -54,6 +55,7 @@ export function App() {
               <Route element={<Shell />}>
                 <Route index element={<Navigate to="/queue" replace />} />
                 <Route path="queue" element={<QueuePage />} />
+                <Route path="events" element={<EventsPage />} />
                 <Route path="sources" element={<SourcesPage />} />
                 <Route path="watchlist" element={<WatchlistPage />} />
                 <Route path="map" element={<MapPage />} />

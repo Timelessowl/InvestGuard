@@ -1,4 +1,11 @@
 import type { Candidate, ProjectLocation } from "./models";
+import { activeBarriers } from "./assessment";
+
+export const APPROXIMATE_LABEL = "приблизительно — центр муниципалитета";
+/** Project type as the analyst set it, otherwise the signal type of the card. */
+export function projectTypeOf(candidate: Pick<Candidate, "project" | "signalType">) {
+  return candidate.project?.projectType || candidate.signalType;
+}
 
 export type Priority = "high" | "medium" | "low";
 export const priorities: { id: Priority; label: string; range: string }[] = [
@@ -16,11 +23,14 @@ export function projectLocation(candidate: Candidate): ProjectLocation | null {
 export function projectsOnMap(
   candidates: Candidate[],
   priority: Priority | "all" = "all",
+  only: { type?: string; barriers?: boolean } = {},
 ) {
   return candidates.flatMap((candidate) => {
     const location = projectLocation(candidate);
     return location &&
-      (priority === "all" || projectPriority(candidate.score) === priority)
+      (priority === "all" || projectPriority(candidate.score) === priority) &&
+      (!only.type || only.type === "all" || projectTypeOf(candidate) === only.type) &&
+      (!only.barriers || activeBarriers(candidate.assessment).length > 0)
       ? [{ candidate, location }]
       : [];
   });

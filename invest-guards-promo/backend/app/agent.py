@@ -1,9 +1,10 @@
 import json
 import logging
+from datetime import date
 
 from pydantic import ValidationError
 
-from . import service
+from . import events, scoring, service
 from .collectors import collect_source
 from .sources.runner import request_run
 from .focus import FocusError
@@ -16,6 +17,9 @@ log = logging.getLogger(__name__)
 MAX_STEPS = 6
 STATUSES = ['all', 'pending', 'new', 'review', 'approved', 'exported', 'rejected']
 STAGES = ['all', 'new', 'skipped', 'rejected', 'signal', 'merged', 'error']
+PROCESSING = ['new', 'linked', 'waiting', 'review', 'context', 'aggregated', 'ignored', 'error']
+EVENT_FIELDS = {'id', 'sourceId', 'type', 'typeTitle', 'category', 'title', 'companyName', 'inn', 'municipality', 'eventDate', 'status',
+                'value', 'valueUnit', 'url', 'processingStatus', 'processingReason', 'candidates'}
 ACTIONS = ['Связаться с компанией', 'Запросить данные', 'Передать эксперту', 'Продолжить мониторинг']
 
 SYSTEM_PROMPT = (
@@ -49,6 +53,14 @@ TOOLS = [
     fn('search_documents', 'Поиск по собранным документам (новостям) и их статусу разбора.',
        {'query': {'type': 'string'}, 'stage': {'type': 'string', 'enum': STAGES}, 'source_id': {'type': 'string'},
         'limit': {'type': 'integer'}}),
+    fn('search_events', 'Поиск по структурированным событиям источников (торги, вакансии, экспертиза, импорт ведомств): '
+       'по типу события (код), ИНН, названию компании, муниципалитету, источнику, статусу обработки, карточке, датам.',
+       {'type': {'type': 'string'}, 'inn': {'type': 'string'}, 'company': {'type': 'string'}, 'municipality': {'type': 'string'},
+        'source_id': {'type': 'string'}, 'processing': {'type': 'string', 'enum': PROCESSING}, 'candidate_id': {'type': 'string'},
+        'date_from': {'type': 'string', 'description': 'ГГГГ-ММ-ДД'}, 'date_to': {'type': 'string', 'description': 'ГГГГ-ММ-ДД'},
+        'limit': {'type': 'integer'}}),
+    fn('get_candidate_events', 'События карточки и объяснимая оценка: признаки намерения, стадия, категории лида, препятствия.',
+       {'id': {'type': 'string'}}, ['id']),
     fn('pipeline_status', 'Состояние источников, этапы разбора документов и расход бюджета ИИ.'),
     fn('collect_sources', 'Скачать свежие документы из новостных источников сейчас (все или один source_id). '
        'Источник событий по source_id ставится в очередь сбора.', {'source_id': {'type': 'string'}}),
@@ -65,6 +77,22 @@ def brief(candidate):
     if candidate.get('risk'):
         result['risk'] = candidate['risk']['verdict']
     return result
+
+
+def day(value):
+    return date.fromisoformat(value[:10]) if value else None
+
+
+def assessment_brief(assessment):
+    if not assessment:
+        return None
+    return {'scores': assessment['scores'], 'stage': assessment['stage'],
+            'leadCategories': [{k: c[k] for k in ('title', 'reason')} for c in assessment.get('leadCategories', [])],
+            'factors': [{k: f.get(k) for k in ('ref', 'title', 'typeTitle', 'date', 'source', 'contribution', 'note')}
+                        for f in assessment.get('factors', [])[:10]],
+            'barriers': [{k: b.get(k) for k in ('ref', 'kindTitle', 'title', 'date', 'source', 'severity', 'resolved')}
+                         for b in assessment.get('barriers', [])[:10]],
+            'facts': {k: assessment.get('facts', {}).get(k) for k in ('unique', 'independentSources', 'categories')}}
 
 
 class Agent:
@@ -100,6 +128,25 @@ class Agent:
         with self.sessions() as db:
             docs = service.list_documents(db, None if stage in ('all', None) else stage, source_id, query, max(1, min(limit or 10, 25)))
         return {'items': [d.model_dump(include={'id', 'sourceId', 'title', 'url', 'publishedAt', 'stage', 'reason', 'candidateId'}) for d in docs]}
+
+    def search_events(self, type=None, inn=None, company=None, municipality=None, source_id=None, processing=None, candidate_id=None,
+                      date_from=None, date_to=None, limit=10):
+        if processing and processing not in PROCESSING:
+            raise ValueError(f'processing: одно из {", ".join(PROCESSING)}')
+        with self.sessions() as db:
+            page = events.list_events(db, types=[type] if type else None, inn=inn or None, company=company or None,
+                                      municipality=municipality or None, source=source_id or None, processing=processing or None,
+                                      candidate=candidate_id or None, date_from=day(date_from), date_to=day(date_to),
+                                      limit=max(1, min(int(limit or 10), 25)))
+        # Without the important-organisations mark: the list is not passed to AI.
+        return {'total': page.total, 'items': [e.model_dump(include=EVENT_FIELDS) for e in page.items]}
+
+    def get_candidate_events(self, id):
+        with self.sessions() as db:
+            found = events.candidate_events(db, id)
+            assessment = scoring.assessment_of(db, id)
+        return {'id': id, 'events': [e.model_dump(include=EVENT_FIELDS - {'candidates'}) for e in found[:25]],
+                'eventsTotal': len(found), 'assessment': assessment_brief(assessment)}
 
     def pipeline_status(self):
         with self.sessions() as db:
@@ -182,6 +229,11 @@ def summarize(name, result):
         return 'Ошибка: ' + result['error']
     if name == 'search_candidates':
         return f'Найдено карточек: {result["total"]}'
+    if name == 'search_events':
+        return f'Найдено событий: {result["total"]}'
+    if name == 'get_candidate_events':
+        stage = (result.get('assessment') or {}).get('stage', 'Неизвестно')
+        return f'{result["id"]}: событий {result["eventsTotal"]}, стадия {stage}'
     if name == 'search_documents':
         return f'Найдено документов: {len(result["items"])}'
     if name in ('get_candidate', 'update_candidate', 'create_signal'):

@@ -4,10 +4,9 @@ import { Building2, GitMerge, History, Link2, Pencil, Scissors, Unlink } from "l
 import { useApp } from "../app/AppProvider";
 import {
   actorLabels,
-  confidenceLabels,
   projectStages,
+  type Assessment,
   type Candidate,
-  type Confidence,
   type ProjectHistory,
   type RelatedEvent,
   type RelatedProjects,
@@ -27,6 +26,7 @@ import {
 } from "../domain/projects";
 import { track } from "../services/analytics";
 import { Spinner } from "./ui";
+import { EventTimeline } from "./EventTimeline";
 
 const HISTORY_PREVIEW = 8;
 const matchLabels: Record<RelatedEvent["match"], string> = {
@@ -34,11 +34,6 @@ const matchLabels: Record<RelatedEvent["match"], string> = {
   organization: "Событие организации",
   name: "Совпало только название",
 };
-
-function ConfidenceBadge({ value }: { value: Confidence | null }) {
-  if (!value) return null;
-  return <span className={`confidence-badge confidence-${value}`}>{confidenceLabels[value]}</span>;
-}
 
 function when(iso: string) {
   const moment = new Date(iso);
@@ -48,7 +43,7 @@ function when(iso: string) {
 }
 
 /** The card as an investment project: organisation, site, events with confidence, the analyst's decisions, history. */
-export function ProjectPanel({ candidate }: { candidate: Candidate }) {
+export function ProjectPanel({ candidate, assessment }: { candidate: Candidate; assessment: Assessment | null }) {
   const { api, mutate, busy, notify } = useApp();
   const [history, setHistory] = useState<ProjectHistory | null>(null);
   const [related, setRelated] = useState<RelatedProjects | null>(null);
@@ -302,53 +297,17 @@ export function ProjectPanel({ candidate }: { candidate: Candidate }) {
         </button>
       )}
 
-      <h4>
-        События и публикации проекта <span className="count-pill">{timeline.length}</span>
-      </h4>
-      {timeline.length === 0 ? (
-        <p className="helper">{history ? "У проекта пока нет событий." : "Загружаем…"}</p>
-      ) : (
-        <ul className="project-list">
-          {timeline.map((item, index) => {
-            const key = selectionKey(item);
-            return (
-              <li key={key ?? `note-${index}`} className="project-item">
-                <div className="project-item-head">
-                  {key ? (
-                    <input type="checkbox" aria-label={`Отметить для отдельного проекта: ${item.title}`} checked={selected.has(key)}
-                      disabled={busy} onChange={() => toggle(item)} />
-                  ) : (
-                    <span className="project-item-spacer" aria-hidden="true" />
-                  )}
-                  <div>
-                    <strong>{item.typeTitle ?? (item.kind === "manual" ? "Заметка" : "Публикация")}</strong>
-                    <span className="table-secondary">
-                      {item.displayDate} · {item.url ? <a href={item.url} target="_blank" rel="noreferrer noopener">{item.source}</a> : item.source}
-                      {item.municipality ? ` · ${item.municipality}` : ""}
-                    </span>
-                    <p>{item.title}</p>
-                  </div>
-                  <ConfidenceBadge value={item.confidence} />
-                </div>
-                {item.eventId !== null && item.confidence && (
-                  <div className="inline-actions project-item-actions">
-                    {item.confidence !== "confirmed" && (
-                      <button className="text-button" disabled={busy}
-                        onClick={() => void run(`link:${item.eventId}`, () => api.linkEvent(item.eventId!, candidate.id, { reason: note }), "Связь подтверждена")}>
-                        {pending === `link:${item.eventId}` ? <Spinner /> : <Link2 size={14} aria-hidden="true" />} Подтвердить
-                      </button>
-                    )}
-                    <button className="text-button" disabled={busy}
-                      onClick={() => void run(`unlink:${item.eventId}`, () => api.unlinkEvent(item.eventId!, candidate.id, note), "Событие отделено от проекта")}>
-                      {pending === `unlink:${item.eventId}` ? <Spinner /> : <Unlink size={14} aria-hidden="true" />} Не относится к проекту
-                    </button>
-                  </div>
-                )}
-              </li>
-            );
-          })}
-        </ul>
-      )}
+      <EventTimeline
+        timeline={timeline}
+        loaded={history !== null}
+        assessment={assessment}
+        selected={selected}
+        busy={busy}
+        pending={pending}
+        onToggle={toggle}
+        onConfirm={(eventId) => void run(`link:${eventId}`, () => api.linkEvent(eventId, candidate.id, { reason: note }), "Связь подтверждена")}
+        onUnlink={(eventId) => void run(`unlink:${eventId}`, () => api.unlinkEvent(eventId, candidate.id, note), "Событие отделено от проекта")}
+      />
       <div className="project-split">
         <div className="field">
           <label htmlFor="project-decision-reason">Причина решения <span>для разделения, отделения и связи — попадёт в историю</span></label>

@@ -13,6 +13,9 @@ import {
   FileUp,
   LandPlot,
   Building2,
+  KeyRound,
+  BookOpen,
+  Activity,
 } from "lucide-react";
 import { useApp } from "../app/AppProvider";
 import { track } from "../services/analytics";
@@ -30,6 +33,8 @@ import { Panel, Spinner, StatCard, BarChart } from "../components/ui";
 import ImportPanel from "../components/ImportPanel";
 import LandLotsPanel from "../components/LandLotsPanel";
 import ConstructionPanel from "../components/ConstructionPanel";
+import { SourceGroup } from "../components/SourceGroup";
+import { groupSources, needsAccess } from "../domain/assessment";
 import { landSummary } from "../domain/land";
 import { constructionSummary } from "../domain/construction";
 
@@ -186,8 +191,13 @@ export default function SourcesPage() {
       </div>
       <div className="analytics-grid">
         <Panel title="Контроль источников" subtitle="Ленты скачиваются напрямую, без прокси">
-          <ul className="source-list">
-            {sources.map((source) => (
+          <div className="source-groups">
+            {groupSources(sources).map((group) => (
+              <SourceGroup key={group.group} id={group.group} title={group.title}
+                automatic={group.sources.filter((source) => source.connection !== "manual_only").length}
+                fileOnly={group.sources.filter((source) => source.connection === "manual_only").length}
+                working={group.sources.filter(isWorkingSource).length}>
+            {group.sources.map((source) => (
               <li className="source-item" key={source.id}>
                 <div className="source-heading">
                   <span className="source-icon">
@@ -200,7 +210,7 @@ export default function SourcesPage() {
                     )}
                   </span>
                   <div>
-                    <h3>
+                    <h4>
                       {source.url ? (
                         <a href={source.url} target="_blank" rel="noreferrer noopener">
                           {source.name} <ExternalLink size={13} aria-hidden="true" />
@@ -208,7 +218,7 @@ export default function SourcesPage() {
                       ) : (
                         source.name
                       )}
-                    </h3>
+                    </h4>
                     <p>
                       {source.category} · {source.kind === "import" ? "загрузка CSV" : source.schedule}
                       {source.kind === "dzen" && " · поиск через браузер, фильтр кликбейта"}
@@ -216,6 +226,27 @@ export default function SourcesPage() {
                   </div>
                   <SourceHealth source={source} />
                 </div>
+                {(needsAccess(source) || source.access || source.docsUrl || source.produces === "events") && (
+                  <div className="source-meta">
+                    {needsAccess(source) && (
+                      <span className="access-chip">
+                        <KeyRound size={13} aria-hidden="true" />
+                        нужен ключ или доступ
+                      </span>
+                    )}
+                    {source.access && <span className="table-secondary">{source.access}</span>}
+                    {source.docsUrl && (
+                      <a href={source.docsUrl} target="_blank" rel="noreferrer noopener">
+                        <BookOpen size={13} aria-hidden="true" /> Описание источника
+                      </a>
+                    )}
+                    {source.produces === "events" && (
+                      <Link to={`/events?source=${encodeURIComponent(source.id)}`}>
+                        <Activity size={13} aria-hidden="true" /> События источника
+                      </Link>
+                    )}
+                  </div>
+                )}
                 <div className="source-details">
                   {source.hiring && source.kind !== "derived" ? (
                     <>
@@ -293,7 +324,9 @@ export default function SourcesPage() {
                 </div>
               </li>
             ))}
-          </ul>
+              </SourceGroup>
+            ))}
+          </div>
         </Panel>
         <Panel
           title="Конвейер обработки"
