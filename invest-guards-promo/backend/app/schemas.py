@@ -241,8 +241,8 @@ class CandidatePatch(BaseModel):
         return self
 
 
-SourceKind = Literal['rss', 'dzen', 'trudvsem', 'hh', 'torgi', 'egrz', 'import', 'derived']
-SourceGroup = Literal['news', 'hiring', 'land', 'construction', 'infrastructure', 'regional']
+SourceKind = Literal['rss', 'dzen', 'trudvsem', 'hh', 'torgi', 'eis_rss', 'egrz', 'import', 'derived']
+SourceGroup = Literal['news', 'hiring', 'land', 'construction', 'infrastructure', 'procurement', 'regional']
 Connection = Literal['ready', 'not_configured', 'manual_only', 'no_access', 'error']
 
 

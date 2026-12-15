@@ -174,7 +174,7 @@ class SourceAdapter(ABC):
         except ValueError as failure:
             raise SourceDataError('Источник вернул некорректный JSON.') from failure
 
-    def request(self, url, params=None, *, attempts=None, headers=None, timeout=None):
+    def request(self, url, params=None, *, attempts=None, headers=None, timeout=None, follow_redirects=None):
         """GET with retries on network errors, 5xx and 429; returns the response of a 2xx/3xx answer."""
         # 1 means a single request without retries; 0 or less would make no request at all.
         attempts = max(1, attempts or env_int('SOURCE_RETRY_ATTEMPTS', 3))
@@ -188,6 +188,8 @@ class SourceAdapter(ABC):
                 pause(min(wait, max_wait))
             try:
                 kwargs = {'params': params, 'headers': headers}
+                if follow_redirects is not None:
+                    kwargs["follow_redirects"] = follow_redirects
                 if timeout:
                     kwargs['timeout'] = timeout
                 response = self.http.get(url, **kwargs)

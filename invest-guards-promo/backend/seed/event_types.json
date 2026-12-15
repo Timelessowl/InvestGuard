@@ -1,4 +1,6 @@
 [
+  {"code": "eis_context", "title": "Закупка ЕИС (контекст)", "category": "procurement", "polarity": "neutral", "linkPolicy": "context",
+   "description": "Извещение о возможном инвестиционном проекте для ручной проверки. ИНН заказчика не подтверждён."},
   {"code": "vacancy_opened", "title": "Новая вакансия", "category": "hiring", "polarity": "positive", "linkPolicy": "aggregate",
    "description": "Одиночная вакансия. Учитывается только через кадровые сигналы, к карточке напрямую не привязывается."},
   {"code": "vacancy_growth", "title": "Рост числа вакансий", "category": "hiring", "polarity": "positive", "linkPolicy": "company",

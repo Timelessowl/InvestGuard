@@ -31,6 +31,7 @@ import {
 import { isWorkingSource } from "../domain/selectors";
 import { Panel, Spinner, StatCard, BarChart } from "../components/ui";
 import ImportPanel from "../components/ImportPanel";
+import EisPanel from "../components/EisPanel";
 import LandLotsPanel from "../components/LandLotsPanel";
 import ConstructionPanel from "../components/ConstructionPanel";
 import { SourceGroup } from "../components/SourceGroup";
@@ -357,6 +358,7 @@ export default function SourcesPage() {
         </Panel>
       </div>
       <ImportPanel requestedSource={importTarget} />
+      {sources.some((source) => source.id === "eis_rss") && <EisPanel />}
       {sources.some((source) => source.kind === "torgi") && <LandLotsPanel />}
       {sources.some((source) => source.construction) && <ConstructionPanel />}
       <section className="panel documents-panel" aria-labelledby="documents-title">

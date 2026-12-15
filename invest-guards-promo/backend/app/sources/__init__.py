@@ -5,7 +5,7 @@ from .base import (Batch, EventItem, SourceAccessDenied, SourceAdapter, SourceDa
                    SourceRateLimited)
 
 REGISTRY: dict[str, type[SourceAdapter]] = {}
-MODULES = ('news', 'imports', 'trudvsem', 'torgi', 'egrz', 'derived')
+MODULES = ('news', 'imports', 'trudvsem', 'torgi', 'eis_rss', 'egrz', 'derived')
 # Kinds reserved for later prompts: shown as "not configured", never as a working integration.
 PLANNED = {
     'hh': 'Адаптер HeadHunter не подключён: нужен доступ к API hh.ru.',
