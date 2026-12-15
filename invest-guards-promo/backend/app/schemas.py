@@ -36,6 +36,119 @@ class ProjectInfo(BaseModel):
     cadastralNumbers: list[str] = Field(default_factory=list)
 
 
+class AssessmentScores(BaseModel):
+    """Preliminary analytical estimates 0–100, not probabilities; None — no data for this estimate."""
+    potential: Score | None = None
+    evidence: Score | None = None
+    stage: Score | None = None
+    regionalEffect: Score | None = None
+    urgency: Score | None = None
+    barriers: Score | None = None
+
+
+class AssessmentFactor(BaseModel):
+    ref: str
+    eventId: int | None = None
+    url: str | None = None
+    code: str
+    title: str
+    typeTitle: str = ''
+    category: str
+    categoryTitle: str = ''
+    date: str | None = None
+    source: str = ''
+    weight: float | None = None
+    reliability: float | None = None
+    confidence: float | None = None
+    decay: float | None = None
+    repeat: float | None = None
+    contribution: float
+    sources: int | None = None
+    note: str | None = None
+
+
+class AssessmentBarrier(BaseModel):
+    ref: str
+    eventId: int | None = None
+    url: str | None = None
+    code: str
+    title: str
+    detail: str = ''
+    kind: Literal['power', 'connection', 'land', 'expertise', 'admin', 'relocation', 'other']
+    kindTitle: str = ''
+    baseSeverity: float
+    severity: float
+    date: str | None = None
+    source: str = ''
+    resolved: bool = False
+    resolvedBy: str | None = None
+    basis: Literal['event', 'text'] = 'event'
+    quote: str | None = None
+
+
+class AssessmentMeasure(BaseModel):
+    measure: Literal['money', 'jobs', 'power', 'area']
+    title: str
+    value: float
+    unit: str | None = None
+    ref: str
+    label: str
+    points: float
+
+
+class LeadCategory(BaseModel):
+    code: str
+    title: str
+    reason: str = ''
+
+
+class AssessmentFacts(BaseModel):
+    total: int = 0
+    unique: int = 0
+    events: int = 0
+    documents: int = 0
+    notes: int = 0
+    independentSources: int = 0
+    categories: list[str] = Field(default_factory=list)
+    municipalities: list[str] = Field(default_factory=list)
+    placeConflict: bool = False
+    onlyProbable: bool = False
+
+
+class ExplanationItem(BaseModel):
+    text: str
+    refs: list[str]
+    eventIds: list[int] = Field(default_factory=list)
+    urls: list[str] = Field(default_factory=list)
+
+
+class AssessmentExplanation(BaseModel):
+    """GigaChat's wording of the assessment: every statement points to the facts it rests on; the rest is dropped."""
+    facts: list[ExplanationItem] = Field(default_factory=list)
+    stage: str = 'Неизвестно'
+    barriers: list[ExplanationItem] = Field(default_factory=list)
+    ministryHelp: list[str] = Field(default_factory=list)
+    dropped: list[str] = Field(default_factory=list)
+    model: str = ''
+    createdAt: str
+    factsHash: str = ''
+
+
+class Assessment(BaseModel):
+    scores: AssessmentScores
+    stage: str = 'Неизвестно'
+    leadCategories: list[LeadCategory] = Field(default_factory=list)
+    factors: list[AssessmentFactor] = Field(default_factory=list)
+    factorsOmitted: int = 0
+    barriers: list[AssessmentBarrier] = Field(default_factory=list)
+    measures: list[AssessmentMeasure] = Field(default_factory=list)
+    facts: AssessmentFacts = Field(default_factory=AssessmentFacts)
+    computedAt: str
+    configVersion: str
+    factsHash: str = ''
+    explanation: AssessmentExplanation | None = None
+
+
 class Candidate(BaseModel):
     id: str
     company: str
@@ -64,6 +177,8 @@ class Candidate(BaseModel):
     inn: str | None = None
     risk: 'RiskReport | None' = None
     project: ProjectInfo | None = None
+    # Lead scoring (P8): computed from the card's facts, never mixed with the old factors/score or with the Focus zone.
+    assessment: Assessment | None = None
 
 
 class RiskFlag(BaseModel):

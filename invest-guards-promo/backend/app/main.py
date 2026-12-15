@@ -18,7 +18,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
-from . import construction, events, imports, land, organizations, projects, service, umami, watchlist
+from . import construction, events, imports, land, organizations, projects, scoring, service, umami, watchlist
 from .agent import Agent
 from .auth import AuthSettings
 from .collectors import collect_source
@@ -29,7 +29,7 @@ from .llm import BudgetExceeded, LlmClient, LlmError
 from .net import http_client
 from .pipeline import process_pending, stage_counts
 from .schemas import (
-    Candidate, CandidatePatch, CandidateView, ChatReply, ChatRequest, CollectResult, ConstructionProjectDetail,
+    Assessment, Candidate, CandidatePatch, CandidateView, ChatReply, ChatRequest, CollectResult, ConstructionProjectDetail,
     ConstructionProjectPage, DataSource, DocumentOut, EventDetail, EventLinkRequest, EventOut, EventPage, EventReviewRequest,
     EventType, ExportResult, FocusUsage, IdentifierRequest, ImportBatch, ImportBatchDetail, ImportConfirm, ImportTemplates,
     LandLotDetail, LandLotPage, LandReference, LlmUsage, MergeRequest, NewSignal, OrganizationDetail, OrganizationPage,
@@ -310,6 +310,23 @@ def create_app(database_url=None, llm_transport=None, fetch_transport=None, llm_
     @app.get('/api/candidates/{candidate_id}/events', response_model=list[EventOut])
     def candidate_events(candidate_id: str, db: Session = Depends(session)):
         return events.candidate_events(db, candidate_id)
+
+    @app.get('/api/candidates/{candidate_id}/assessment', response_model=Assessment,
+             description='Предварительная оценка проекта по правилам: потенциал, достоверность, стадия, региональный эффект, '
+                         'срочность и препятствия (0–100, не вероятности), вклад каждого факта и категории лида. '
+                         'Пересчитывается, если карточка изменилась после расчёта или расчёт был в другой день. ИИ не вызывается.')
+    def candidate_assessment(candidate_id: str, db: Session = Depends(session)):
+        return scoring.assessment_of(db, candidate_id)
+
+    @app.post('/api/candidates/{candidate_id}/explain', response_model=Assessment,
+              description='Пояснение оценки GigaChat (тратит бюджет ИИ). Каждое утверждение ссылается на факты; без ссылок, '
+                          'с несуществующим фактом, лишним числом или чужой компанией оно отбрасывается.')
+    def candidate_explain(candidate_id: str, request: Request):
+        return scoring.explain_card(request.app.state.sessions, request.app.state.llm, candidate_id)
+
+    @app.get('/api/scoring/config', description='Веса, периоды затухания, надёжность источников и пороги оценки (только чтение).')
+    def scoring_config():
+        return scoring.load_config().model_dump()
 
     def card_view(db, candidate_id):
         return watchlist.annotate(db, [service.get_candidate(db, candidate_id)])[0]
