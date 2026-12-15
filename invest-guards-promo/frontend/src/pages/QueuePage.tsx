@@ -14,6 +14,8 @@ import {
 } from "lucide-react";
 import { useApp } from "../app/AppProvider";
 import { riskLabels, statusLabels, statusSchema, type Candidate } from "../domain/models";
+import { activeBarriers, isConfirmed, ratingBuckets, ratingLabels, type RatingBucket } from "../domain/assessment";
+import { projectTypeOf } from "../domain/geography";
 import {
   filterCandidates,
   projectCount,
@@ -55,15 +57,22 @@ export default function QueuePage() {
         ? statusSchema.parse(rawStatus)
         : "all";
   const sector = params.get("sector") ?? "all";
+  const rawSort = params.get("sort");
   const sort: SortOrder =
-    params.get("sort") === "score-asc"
-      ? "score-asc"
-      : params.get("sort") === "company"
-        ? "company"
-        : "score-desc";
+    rawSort === "score-asc" || rawSort === "company" || rawSort === "potential-desc" ? rawSort : "score-desc";
   const urgent = params.get("urgent") === "1";
   const watchlistOnly = params.get("watchlist") === "1";
+  const projectType = params.get("type") ?? "all";
+  const stage = params.get("stage") ?? "all";
+  const city = params.get("city") ?? "all";
+  const origin = params.get("origin") ?? "all";
+  const rawRating = params.get("rating");
+  const rating: RatingBucket | "all" = ratingBuckets.includes(rawRating as RatingBucket) ? (rawRating as RatingBucket) : "all";
+  const barriersOnly = params.get("barriers") === "1";
+  const confirmedOnly = params.get("confirmed") === "1";
   const watchlisted = candidates.filter((candidate) => candidate.watchlist).length;
+  const withBarriers = candidates.filter((candidate) => activeBarriers(candidate.assessment).length > 0).length;
+  const confirmedCount = candidates.filter(isConfirmed).length;
   const filtered = filterCandidates(candidates, {
     query: deferredQuery,
     status,
@@ -71,7 +80,20 @@ export default function QueuePage() {
     sort,
     urgent,
     watchlist: watchlistOnly,
+    projectType,
+    stage,
+    city,
+    origin,
+    rating,
+    barriers: barriersOnly,
+    confirmed: confirmedOnly,
   });
+  const optionsOf = (values: string[], current: string) =>
+    [...new Set([...values, ...(current !== "all" ? [current] : [])])].sort((a, b) => a.localeCompare(b, "ru"));
+  const projectTypes = optionsOf(candidates.map(projectTypeOf), projectType);
+  const stages = optionsOf(candidates.map((c) => c.stage), stage);
+  const cities = optionsOf(candidates.map((c) => c.city), city);
+  const origins = optionsOf(candidates.map((c) => c.origin), origin);
   const metrics = queueMetrics(candidates);
   const selected = candidates.find(
     (candidate) => candidate.id === params.get("case"),
@@ -80,7 +102,8 @@ export default function QueuePage() {
     ...new Set(candidates.map((candidate) => candidate.sector)),
   ].sort((a, b) => a.localeCompare(b, "ru"));
   const activeFilters = Boolean(
-    query || status !== "all" || sector !== "all" || urgent || watchlistOnly,
+    query || status !== "all" || sector !== "all" || urgent || watchlistOnly || projectType !== "all" || stage !== "all" ||
+      city !== "all" || origin !== "all" || rating !== "all" || barriersOnly || confirmedOnly,
   );
   const setFilter = (key: string, value: string) => {
     const next = new URLSearchParams(params);
@@ -217,7 +240,45 @@ export default function QueuePage() {
             >
               <option value="score-desc">Приоритет: сначала высокий</option>
               <option value="score-asc">Приоритет: сначала низкий</option>
+              <option value="potential-desc">Инвестпотенциал: сначала высокий</option>
               <option value="company">Компания: А–Я</option>
+            </select>
+          </div>
+        </div>
+        <div className="filters filters-extra">
+          <div className="field">
+            <label htmlFor="queue-type">Тип проекта</label>
+            <select id="queue-type" value={projectType} onChange={(event) => setFilter("type", event.target.value)}>
+              <option value="all">Все типы</option>
+              {projectTypes.map((value) => <option key={value}>{value}</option>)}
+            </select>
+          </div>
+          <div className="field">
+            <label htmlFor="queue-stage">Стадия</label>
+            <select id="queue-stage" value={stage} onChange={(event) => setFilter("stage", event.target.value)}>
+              <option value="all">Все стадии</option>
+              {stages.map((value) => <option key={value}>{value}</option>)}
+            </select>
+          </div>
+          <div className="field">
+            <label htmlFor="queue-city">Муниципалитет</label>
+            <select id="queue-city" value={city} onChange={(event) => setFilter("city", event.target.value)}>
+              <option value="all">Все муниципалитеты</option>
+              {cities.map((value) => <option key={value}>{value}</option>)}
+            </select>
+          </div>
+          <div className="field">
+            <label htmlFor="queue-origin">Источник сигнала</label>
+            <select id="queue-origin" value={origin} onChange={(event) => setFilter("origin", event.target.value)}>
+              <option value="all">Любое происхождение</option>
+              {origins.map((value) => <option key={value} value={value}>{originLabels[value] ?? value}</option>)}
+            </select>
+          </div>
+          <div className="field">
+            <label htmlFor="queue-rating">Инвестпотенциал</label>
+            <select id="queue-rating" value={rating} onChange={(event) => setFilter("rating", event.target.value)}>
+              <option value="all">Любой</option>
+              {ratingBuckets.map((value) => <option key={value} value={value}>{ratingLabels[value]}</option>)}
             </select>
           </div>
         </div>
@@ -238,6 +299,16 @@ export default function QueuePage() {
               />
               Только важные организации
               <span className="count-pill">{watchlisted}</span>
+            </label>
+            <label className="toggle-chip">
+              <input type="checkbox" checked={barriersOnly} onChange={(event) => setFilter("barriers", event.target.checked ? "1" : "")} />
+              С препятствиями
+              <span className="count-pill">{withBarriers}</span>
+            </label>
+            <label className="toggle-chip">
+              <input type="checkbox" checked={confirmedOnly} onChange={(event) => setFilter("confirmed", event.target.checked ? "1" : "")} />
+              Подтверждено несколькими источниками
+              <span className="count-pill">{confirmedCount}</span>
             </label>
             {urgent && (
               <button
@@ -344,6 +415,7 @@ export default function QueuePage() {
                       </td>
                       <td>
                         <Score value={candidate.score} />
+                        <Potential candidate={candidate} />
                       </td>
                       <td>
                         <Urgency candidate={candidate} />
@@ -446,6 +518,18 @@ function RiskDot({ candidate }: { candidate: Candidate }) {
   if (!candidate.risk) return null;
   const label = riskLabels[candidate.risk.verdict];
   return <span className={`risk-mini risk-${candidate.risk.verdict}`} title={`Контур.Фокус: ${label}`} aria-label={`Контур.Фокус: ${label}`} />;
+}
+const originLabels: Record<string, string> = { ai: "ИИ по новостям", events: "События источников", manual: "Вручную", demo: "Демо" };
+function Potential({ candidate }: { candidate: Candidate }) {
+  const value = candidate.assessment?.scores.potential ?? null;
+  if (value === null) return null;
+  const barriers = activeBarriers(candidate.assessment).length;
+  return (
+    <span className="table-secondary potential-line" title="Инвестиционный потенциал по фактам карточки, 0–100">
+      потенциал {Math.round(value)}
+      {barriers > 0 && <span className="barrier-chip">препятствий {barriers}</span>}
+    </span>
+  );
 }
 function OriginChip({ candidate }: { candidate: Candidate }) {
   if (candidate.origin === "ai") return <span className="ai-chip">ИИ</span>;

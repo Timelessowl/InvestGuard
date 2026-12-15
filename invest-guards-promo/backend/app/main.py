@@ -18,7 +18,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
-from . import construction, events, imports, land, organizations, projects, scoring, service, umami, watchlist
+from . import analytics as live_analytics, construction, events, imports, land, organizations, projects, scoring, service, umami, watchlist
 from .agent import Agent
 from .auth import AuthSettings
 from .collectors import collect_source
@@ -32,7 +32,7 @@ from .schemas import (
     Assessment, Candidate, CandidatePatch, CandidateView, ChatReply, ChatRequest, CollectResult, ConstructionProjectDetail,
     ConstructionProjectPage, DataSource, DocumentOut, EventDetail, EventLinkRequest, EventOut, EventPage, EventReviewRequest,
     EventType, ExportResult, FocusUsage, IdentifierRequest, ImportBatch, ImportBatchDetail, ImportConfirm, ImportTemplates,
-    LandLotDetail, LandLotPage, LandReference, LlmUsage, MergeRequest, NewSignal, OrganizationDetail, OrganizationPage,
+    LandLotDetail, LandLotPage, LandReference, LiveAnalytics, LlmUsage, MergeRequest, NewSignal, OrganizationDetail, OrganizationPage,
     PilotAnalytics, ProcessingStatus, ProjectHistory, ProjectPatch, RelatedProjects, RelationRequest, RiskCheckRequest,
     SourceCheck, SourceRun, SplitRequest, SplitResult, State, WatchlistCleared, WatchlistImportReport, WatchlistOverview,
 )
@@ -167,10 +167,10 @@ def create_app(database_url=None, llm_transport=None, fetch_transport=None, llm_
     def pipeline_stats(request, db):
         return {'stages': stage_counts(db), 'usage': request.app.state.llm.usage(), 'focus': request.app.state.focus.usage()}
 
-    @app.get('/api/health')
+    @app.get('/api/health', description="mode: 'demo' — в базе только демонстрационные карточки, 'live' — есть собранные данные.")
     def health(db: Session = Depends(session)):
         db.execute(text('SELECT 1'))
-        return {'status': 'ok', 'database': 'ok', 'mode': 'demo'}
+        return {'status': 'ok', 'database': 'ok', 'mode': 'live' if live_analytics.has_data(db) else 'demo'}
 
     @app.get('/api/auth/check', include_in_schema=False, status_code=204)
     def auth_check():
@@ -525,6 +525,12 @@ def create_app(database_url=None, llm_transport=None, fetch_transport=None, llm_
              description='Fixed sample pilot metrics, not measured performance.')
     def analytics(db: Session = Depends(session)):
         return db.get(MetadataRecord, 'pilot_analytics').payload
+
+    @app.get('/api/analytics/live', response_model=LiveAnalytics,
+             description='Показатели по данным БД: события, компании с сигналами, проекты с несколькими подтверждениями, разрезы по '
+                         'муниципалитетам, отраслям, стадиям, препятствиям и категориям, результативность источников. Пустая база — нули.')
+    def analytics_live(db: Session = Depends(session)):
+        return live_analytics.live(db)
 
     @app.post('/api/exports', response_model=ExportResult, status_code=201)
     def export(db: Session = Depends(session)):

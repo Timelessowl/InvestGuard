@@ -47,6 +47,129 @@ export const projectInfoSchema = z.object({
   cadastralNumbers: z.array(z.string()).default([]),
 });
 export type ProjectInfo = z.infer<typeof projectInfoSchema>;
+// Lead scoring (P8): preliminary rule-based estimates 0–100, not probabilities; null — no data for the estimate.
+export const assessmentScoreKeys = ["potential", "evidence", "stage", "regionalEffect", "urgency", "barriers"] as const;
+export type AssessmentScoreKey = (typeof assessmentScoreKeys)[number];
+export const assessmentScoreLabels: Record<AssessmentScoreKey, string> = {
+  potential: "Инвестиционный потенциал",
+  evidence: "Достоверность доказательств",
+  stage: "Стадия реализации",
+  regionalEffect: "Региональный эффект",
+  urgency: "Срочность контакта",
+  barriers: "Серьёзность препятствий",
+};
+const estimate = z.number().min(0).max(100).nullable().default(null).catch(null);
+export const assessmentFactorSchema = z.object({
+  ref: z.string(),
+  eventId: z.number().nullable().default(null),
+  url: z.string().nullable().default(null),
+  code: z.string(),
+  title: z.string(),
+  typeTitle: z.string().default(""),
+  category: z.string(),
+  categoryTitle: z.string().default(""),
+  date: z.string().nullable().default(null),
+  source: z.string().default(""),
+  weight: z.number().nullable().default(null),
+  reliability: z.number().nullable().default(null),
+  confidence: z.number().nullable().default(null),
+  decay: z.number().nullable().default(null),
+  repeat: z.number().nullable().default(null),
+  contribution: z.number(),
+  sources: z.number().nullable().default(null),
+  note: z.string().nullable().default(null),
+});
+export type AssessmentFactor = z.infer<typeof assessmentFactorSchema>;
+export const barrierKinds = ["power", "connection", "land", "expertise", "admin", "relocation", "other"] as const;
+export const assessmentBarrierSchema = z.object({
+  ref: z.string(),
+  eventId: z.number().nullable().default(null),
+  url: z.string().nullable().default(null),
+  code: z.string(),
+  title: z.string(),
+  detail: z.string().default(""),
+  kind: z.enum(barrierKinds).catch("other"),
+  kindTitle: z.string().default(""),
+  baseSeverity: z.number(),
+  severity: z.number(),
+  date: z.string().nullable().default(null),
+  source: z.string().default(""),
+  resolved: z.boolean().default(false),
+  resolvedBy: z.string().nullable().default(null),
+  basis: z.enum(["event", "text"]).catch("event"),
+  quote: z.string().nullable().default(null),
+});
+export type AssessmentBarrier = z.infer<typeof assessmentBarrierSchema>;
+const explanationItemSchema = z.object({
+  text: z.string(),
+  refs: z.array(z.string()).default([]),
+  eventIds: z.array(z.number()).default([]),
+  urls: z.array(z.string()).default([]),
+});
+export type ExplanationItem = z.infer<typeof explanationItemSchema>;
+export const assessmentSchema = z.object({
+  scores: z.object({
+    potential: estimate,
+    evidence: estimate,
+    stage: estimate,
+    regionalEffect: estimate,
+    urgency: estimate,
+    barriers: estimate,
+  }),
+  stage: z.string().default("Неизвестно"),
+  leadCategories: z.array(z.object({ code: z.string(), title: z.string(), reason: z.string().default("") })).default([]),
+  factors: assessmentFactorSchema.array().default([]),
+  factorsOmitted: z.number().default(0),
+  barriers: assessmentBarrierSchema.array().default([]),
+  measures: z
+    .array(
+      z.object({
+        measure: z.string(),
+        title: z.string(),
+        value: z.number(),
+        unit: z.string().nullable().default(null),
+        ref: z.string(),
+        label: z.string(),
+        points: z.number(),
+      }),
+    )
+    .default([]),
+  facts: z
+    .object({
+      total: z.number().default(0),
+      unique: z.number().default(0),
+      events: z.number().default(0),
+      documents: z.number().default(0),
+      notes: z.number().default(0),
+      independentSources: z.number().default(0),
+      categories: z.array(z.string()).default([]),
+      municipalities: z.array(z.string()).default([]),
+      placeConflict: z.boolean().default(false),
+      onlyProbable: z.boolean().default(false),
+    })
+    .default({
+      total: 0, unique: 0, events: 0, documents: 0, notes: 0, independentSources: 0,
+      categories: [], municipalities: [], placeConflict: false, onlyProbable: false,
+    }),
+  computedAt: z.string(),
+  configVersion: z.string(),
+  factsHash: z.string().default(""),
+  explanation: z
+    .object({
+      facts: explanationItemSchema.array().default([]),
+      stage: z.string().default("Неизвестно"),
+      barriers: explanationItemSchema.array().default([]),
+      ministryHelp: z.array(z.string()).default([]),
+      dropped: z.array(z.string()).default([]),
+      model: z.string().default(""),
+      createdAt: z.string(),
+      factsHash: z.string().default(""),
+    })
+    .nullable()
+    .default(null)
+    .catch(null),
+});
+export type Assessment = z.infer<typeof assessmentSchema>;
 export const candidateSchema = z.object({
   id: z.string().min(1),
   company: z.string().min(1),
@@ -114,6 +237,8 @@ export const candidateSchema = z.object({
   project: projectInfoSchema.nullable().default(null).catch(null),
   // Set when the card was merged into another project; such cards are not in the queue.
   mergedInto: z.string().nullable().default(null).catch(null),
+  // Absent in older backends and until the worker scores the card; a malformed one must not break the state.
+  assessment: assessmentSchema.nullable().default(null).catch(null),
 });
 export type Candidate = z.infer<typeof candidateSchema>;
 export const newSignalSchema = z.object({
@@ -824,6 +949,35 @@ export const importBatchDetailSchema = importBatchSchema.extend({
 });
 export type ImportBatchDetail = z.infer<typeof importBatchDetailSchema>;
 
+// Measured from the database (GET /api/analytics/live); an empty database gives zeros, never sample values.
+const countRowSchema = z.object({ label: z.string(), value: z.number() });
+export const liveAnalyticsSchema = z.object({
+  generatedAt: z.string(),
+  events: z.object({ total: z.number(), last30Days: z.number(), linked: z.number(), review: z.number(), barriers: z.number() }),
+  companiesWithSignals: z.number(),
+  projects: z.object({ total: z.number(), confirmedBySeveral: z.number(), withBarriers: z.number(), assessed: z.number() }),
+  byMunicipality: countRowSchema.array().default([]),
+  bySector: countRowSchema.array().default([]),
+  byStage: countRowSchema.array().default([]),
+  byBarrier: countRowSchema.array().default([]),
+  byLeadCategory: countRowSchema.array().default([]),
+  byEventCategory: countRowSchema.array().default([]),
+  sources: z
+    .array(
+      z.object({
+        id: z.string(),
+        name: z.string(),
+        group: z.string(),
+        events: z.number(),
+        linkedEvents: z.number(),
+        documents: z.number(),
+        cards: z.number(),
+        approvedCards: z.number(),
+      }),
+    )
+    .default([]),
+});
+export type LiveAnalytics = z.infer<typeof liveAnalyticsSchema>;
 export const pilotAnalyticsSchema = z.object({
   confirmationRate: z.string(),
   medianReview: z.string(),

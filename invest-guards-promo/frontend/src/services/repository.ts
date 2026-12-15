@@ -1,20 +1,21 @@
 import { z } from "zod";
 import {
-  candidateSchema, chatReplySchema, collectResultSchema, constructionProjectDetailSchema, constructionProjectPageSchema,
+  assessmentSchema, candidateSchema, chatReplySchema, collectResultSchema, constructionProjectDetailSchema, constructionProjectPageSchema,
   documentSchema, eventDetailSchema, eventPageSchema, eventSchema, eventTypeSchema, importBatchDetailSchema,
-  importBatchSchema, importTemplatesSchema, landLotDetailSchema, landLotPageSchema, landReferenceSchema, newSignalSchema,
+  importBatchSchema, importTemplatesSchema, landLotDetailSchema, landLotPageSchema, landReferenceSchema, liveAnalyticsSchema, newSignalSchema,
   processResultSchema, projectHistorySchema, relatedProjectsSchema, sourceCheckSchema, sourceRunSchema, splitResultSchema,
   stateSchema, watchlistImportReportSchema, watchlistOverviewSchema,
-  type Candidate, type ChatMessage, type ChatReply, type CollectResult, type CollectedDocument, type ConstructionFilters,
+  type Assessment, type Candidate, type ChatMessage, type ChatReply, type CollectResult, type CollectedDocument, type ConstructionFilters,
   type ConstructionProjectDetail, type ConstructionProjectPage, type DocumentStage, type EventFilters, type EventPage,
   type EventType, type ImportBatch, type ImportBatchDetail, type ImportTemplates, type LandLotDetail, type LandLotFilters,
-  type LandLotPage, type LandReference, type NewSignal, type ProcessResult, type ProjectHistory, type ProjectPatch,
+  type LandLotPage, type LandReference, type LiveAnalytics, type NewSignal, type ProcessResult, type ProjectHistory, type ProjectPatch,
   type RelatedProjects, type SourceCheck, type SourceEvent, type SourceEventDetail, type SourceRun, type SplitRequest,
   type WatchlistImportReport, type WatchlistOverview, type WorkspaceState,
 } from "../domain/models";
 import type { RowFilter } from "../domain/imports";
 
 export type CandidatePatch = Partial<Pick<Candidate, "status" | "owner" | "nextAction">>;
+export type EventReviewAction = "ignore" | "new_card" | "relink";
 export interface InvestmentRepository {
   load(): Promise<WorkspaceState>;
   create(input: NewSignal): Promise<Candidate>;
@@ -45,6 +46,14 @@ export interface InvestmentRepository {
   split(id: string, request: SplitRequest): Promise<{ source: Candidate; target: Candidate }>;
   linkEvent(eventId: number, candidateId: string, options?: { reason?: string; sameOrganization?: boolean }): Promise<Candidate>;
   unlinkEvent(eventId: number, candidateId: string, reason?: string): Promise<Candidate>;
+  /** ignore — hide the event, relink — let the rules decide again, new_card — a project of its own. */
+  reviewEvent(eventId: number, action: EventReviewAction, reason?: string): Promise<SourceEventDetail>;
+  /** Explained lead score of the card; recomputed on the server when the card changed or the day passed. */
+  assessment(id: string): Promise<Assessment>;
+  /** Asks the AI to explain the score with references to facts; spends the AI budget. */
+  explain(id: string): Promise<Assessment>;
+  /** Measured in the database, unlike the fixed pilot sample. */
+  liveAnalytics(): Promise<LiveAnalytics>;
 
   /** Import templates with required fields by event type, and the file limits. */
   importTemplates(): Promise<ImportTemplates>;
@@ -170,6 +179,18 @@ export class HttpInvestmentRepository implements InvestmentRepository {
   unlinkEvent(eventId: number, candidateId: string, reason?: string) {
     const query = reason ? `?reason=${encodeURIComponent(reason)}` : "";
     return this.request(`/events/${encodeURIComponent(String(eventId))}/link/${encodeURIComponent(candidateId)}${query}`, candidateSchema, "DELETE");
+  }
+  reviewEvent(eventId: number, action: EventReviewAction, reason?: string) {
+    return this.request(`/events/${encodeURIComponent(String(eventId))}/review`, eventDetailSchema, "POST", { action, ...(reason ? { reason } : {}) });
+  }
+  assessment(id: string) {
+    return this.request(`/candidates/${encodeURIComponent(id)}/assessment`, assessmentSchema);
+  }
+  explain(id: string) {
+    return this.request(`/candidates/${encodeURIComponent(id)}/explain`, assessmentSchema, "POST", undefined, 120000);
+  }
+  liveAnalytics() {
+    return this.request("/analytics/live", liveAnalyticsSchema, "GET", undefined, 30000);
   }
 
   importTemplates() {

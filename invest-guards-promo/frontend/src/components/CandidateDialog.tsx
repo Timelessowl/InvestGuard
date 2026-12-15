@@ -10,6 +10,7 @@ import {
 import {
   owners,
   nextActions,
+  type Assessment,
   type Candidate,
   type Decision,
 } from "../domain/models";
@@ -18,6 +19,8 @@ import { cardProps, secondsSince, track } from "../services/analytics";
 import { BarChart, CloseButton, Modal, Spinner, StatusBadge, WatchlistChip } from "./ui";
 import { RiskBadge, RiskPanel } from "./RiskPanel";
 import { ProjectPanel } from "./ProjectPanel";
+import { IntentFactors } from "./IntentFactors";
+import { BarriersPanel } from "./BarriersPanel";
 
 function Excerpt({ text, highlights }: { text: string; highlights: string[] }) {
   // Render untrusted excerpts as React text; mark only known text segments, never HTML.
@@ -56,7 +59,11 @@ export function CandidateDialog({
   candidate: Candidate;
   onClose: () => void;
 }) {
-  const { api, mutate, busy, notify } = useApp();
+  const { api, mutate, busy, notify, pipeline } = useApp();
+  const [assessment, setAssessment] = useState<Assessment | null>(candidate.assessment);
+  const [assessmentLoading, setAssessmentLoading] = useState(true);
+  const [assessmentError, setAssessmentError] = useState<string | null>(null);
+  const [explaining, setExplaining] = useState(false);
   const [rejectConfirm, setRejectConfirm] = useState(false);
   const [pending, setPending] = useState<string | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
@@ -72,6 +79,40 @@ export function CandidateDialog({
   useEffect(() => {
     if (rejectConfirm) confirmButton.current?.focus();
   }, [rejectConfirm]);
+  // Fresh on open and after the card's facts change; the server recomputes only a stale assessment.
+  const projectKey = JSON.stringify(candidate.project);
+  useEffect(() => {
+    let current = true;
+    setAssessmentLoading(true);
+    api
+      .assessment(candidate.id)
+      .then((result) => {
+        if (!current) return;
+        setAssessment(result);
+        setAssessmentError(null);
+      })
+      .catch((error: unknown) => {
+        if (current) setAssessmentError(error instanceof Error ? error.message : "Не удалось загрузить оценку.");
+      })
+      .finally(() => {
+        if (current) setAssessmentLoading(false);
+      });
+    return () => {
+      current = false;
+    };
+  }, [api, candidate.id, candidate.evidence.length, candidate.stage, candidate.city, candidate.inn, projectKey]);
+  async function explain() {
+    setExplaining(true);
+    setAssessmentError(null);
+    try {
+      setAssessment(await api.explain(candidate.id));
+      track("card_explain", { card: candidate.id });
+    } catch (error) {
+      setAssessmentError(error instanceof Error ? error.message : "Пояснение не получено. Повторите попытку.");
+    } finally {
+      setExplaining(false);
+    }
+  }
   const close = () => {
     if (!busy) onClose();
   };
@@ -187,6 +228,15 @@ export function CandidateDialog({
                 : "Предварительная оценка по демо-модели. Решение принимает эксперт."}
           </p>
         </section>
+        <IntentFactors
+          assessment={assessment}
+          loading={assessmentLoading}
+          error={assessmentError}
+          aiConfigured={pipeline?.usage?.configured ?? false}
+          explaining={explaining}
+          onExplain={() => void explain()}
+        />
+        <BarriersPanel assessment={assessment} />
         <section className="detail-section">
           <h3>
             <FileCheck2 size={18} aria-hidden="true" />
@@ -218,7 +268,7 @@ export function CandidateDialog({
             ))}
           </div>
         </section>
-        <ProjectPanel candidate={candidate} />
+        <ProjectPanel candidate={candidate} assessment={assessment} />
         <RiskPanel candidate={candidate} />
         <section className="detail-section">
           <h3>Следующий шаг</h3>

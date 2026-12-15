@@ -241,8 +241,8 @@ class CandidatePatch(BaseModel):
         return self
 
 
-SourceKind = Literal['rss', 'dzen', 'trudvsem', 'hh', 'torgi', 'egrz', 'import', 'derived']
-SourceGroup = Literal['news', 'hiring', 'land', 'construction', 'infrastructure', 'regional']
+SourceKind = Literal['rss', 'dzen', 'trudvsem', 'hh', 'torgi', 'eis_rss', 'egrz', 'import', 'derived']
+SourceGroup = Literal['news', 'hiring', 'land', 'construction', 'infrastructure', 'procurement', 'regional']
 Connection = Literal['ready', 'not_configured', 'manual_only', 'no_access', 'error']
 
 
@@ -714,6 +714,52 @@ class PilotAnalytics(BaseModel):
     leadTime: str
     signals: list[AnalyticsSignal]
     sourceSignals: int
+
+
+class CountRow(BaseModel):
+    label: str
+    value: int
+
+
+class LiveEvents(BaseModel):
+    total: int
+    last30Days: int
+    linked: int
+    review: int
+    barriers: int
+
+
+class LiveProjects(BaseModel):
+    total: int
+    confirmedBySeveral: int
+    withBarriers: int
+    assessed: int
+
+
+class SourceYield(BaseModel):
+    id: str
+    name: str
+    group: str
+    events: int
+    linkedEvents: int
+    documents: int
+    cards: int
+    approvedCards: int
+
+
+class LiveAnalytics(BaseModel):
+    """Measured in the database; zeros for an empty one."""
+    generatedAt: str
+    events: LiveEvents
+    companiesWithSignals: int
+    projects: LiveProjects
+    byMunicipality: list[CountRow]
+    bySector: list[CountRow]
+    byStage: list[CountRow]
+    byBarrier: list[CountRow]
+    byLeadCategory: list[CountRow]
+    byEventCategory: list[CountRow]
+    sources: list[SourceYield]
 
 
 class WatchlistCard(BaseModel):

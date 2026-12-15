@@ -1,6 +1,8 @@
 import type { Candidate, CandidateStatus, DataSource } from "./models";
+import { activeBarriers, isConfirmed, ratingOf, type RatingBucket } from "./assessment";
+import { projectTypeOf } from "./geography";
 
-export type SortOrder = "score-desc" | "score-asc" | "company";
+export type SortOrder = "score-desc" | "score-asc" | "company" | "potential-desc";
 export interface QueueFilters {
   query: string;
   status: CandidateStatus | "all" | "pending";
@@ -9,7 +11,20 @@ export interface QueueFilters {
   urgent?: boolean;
   /** Only companies from the ministry list of important organisations. */
   watchlist?: boolean;
+  /** Project type set by the analyst, otherwise the signal type of the card; "all" or absent — any. */
+  projectType?: string;
+  stage?: string;
+  city?: string;
+  origin?: string;
+  /** Bucket of the investment potential from the lead score. */
+  rating?: RatingBucket | "all";
+  /** Only cards with an unresolved barrier. */
+  barriers?: boolean;
+  /** Only cards whose facts come from at least two independent sources. */
+  confirmed?: boolean;
 }
+const any = (value: string | undefined) => !value || value === "all";
+const potential = (candidate: Candidate) => candidate.assessment?.scores.potential ?? -1;
 export function filterCandidates(
   candidates: Candidate[],
   filters: QueueFilters,
@@ -34,14 +49,23 @@ export function filterCandidates(
             : c.status === filters.status)) &&
         (!filters.urgent || c.urgency === "high") &&
         (!filters.watchlist || c.watchlist !== null) &&
-        (filters.sector === "all" || c.sector === filters.sector),
+        (filters.sector === "all" || c.sector === filters.sector) &&
+        (any(filters.projectType) || projectTypeOf(c) === filters.projectType) &&
+        (any(filters.stage) || c.stage === filters.stage) &&
+        (any(filters.city) || c.city === filters.city) &&
+        (any(filters.origin) || c.origin === filters.origin) &&
+        (any(filters.rating) || ratingOf(c) === filters.rating) &&
+        (!filters.barriers || activeBarriers(c.assessment).length > 0) &&
+        (!filters.confirmed || isConfirmed(c)),
     )
     .sort((a, b) =>
       filters.sort === "company"
         ? a.company.localeCompare(b.company, "ru")
         : filters.sort === "score-asc"
           ? a.score - b.score
-          : b.score - a.score,
+          : filters.sort === "potential-desc"
+            ? potential(b) - potential(a) || b.score - a.score
+            : b.score - a.score,
     );
 }
 export function queueMetrics(candidates: Candidate[]) {

@@ -144,7 +144,7 @@ services:
     command: ["python", "-m", "app.worker"]
     environment:
       <<: *backend-env
-      SOURCE_KINDS: trudvsem,hh,torgi,egrz
+      SOURCE_KINDS: trudvsem,hh,torgi,egrz,eis_rss
       PIPELINE_PROCESS: "0"
     volumes: *backend-volumes
     depends_on:

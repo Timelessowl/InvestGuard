@@ -5,11 +5,19 @@
 }
 .map-toolbar {
   display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
   align-items: flex-end;
   gap: 12px;
 }
 .map-toolbar .field {
-  width: 200px;
+  width: 190px;
+}
+.map-heading > div:first-child {
+  flex-shrink: 0;
+}
+.map-toolbar .toggle-chip {
+  min-height: 44px;
 }
 .map-toolbar .field label {
   font-size: 11px;

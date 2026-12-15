@@ -13,7 +13,7 @@ import {
 import workerUrl from "maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url";
 import "maplibre-gl/dist/maplibre-gl.css";
 import type { Candidate, ProjectLocation } from "../domain/models";
-import { priorities, projectPriority } from "../domain/geography";
+import { APPROXIMATE_LABEL, priorities, projectPriority } from "../domain/geography";
 import { StatusBadge } from "./ui";
 
 setWorkerUrl(workerUrl);
@@ -232,7 +232,7 @@ function ProjectPopup({ candidate, location }: MapProject) {
       <StatusBadge status={candidate.status} />
       <p className="map-popup-note">
         {location.precision === "municipality"
-          ? "Примерная точка в муниципалитете"
+          ? `Расположение: ${APPROXIMATE_LABEL}`
           : "Расположение проекта"}
       </p>
       <Link
