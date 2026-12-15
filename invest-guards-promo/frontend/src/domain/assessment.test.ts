@@ -88,9 +88,11 @@ describe("assessment helpers", () => {
   it("groups sources and marks those that need a key or access", () => {
     const source = (id: string, group: string, connection = "ready") =>
       sourceSchema.parse({ id, name: id, category: "", schedule: "", documents: 0, lastRun: "", status: "active", share: 0, group, connection });
-    const groups = groupSources([source("rss", "news"), source("grid", "infrastructure", "manual_only"), source("x", "custom")]);
-    expect(groups.map((g) => g.group)).toEqual(["infrastructure", "news", "custom"]);
+    const groups = groupSources([source("rss", "news"), source("eis", "procurement"), source("grid", "infrastructure", "manual_only"),
+      source("x", "custom")]);
+    expect(groups.map((g) => g.group)).toEqual(["infrastructure", "procurement", "news", "custom"]);
     expect(groups[0].title).toBe("Ресурсоснабжающие организации");
+    expect(groups[1].title).toBe("Закупки");
     expect(needsAccess(source("hh", "hiring", "not_configured"))).toBe(true);
     expect(needsAccess(source("grid", "infrastructure", "manual_only"))).toBe(false);
   });
