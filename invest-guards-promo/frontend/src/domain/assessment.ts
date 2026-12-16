@@ -81,10 +81,11 @@ export const sourceGroupTitles: Record<string, string> = {
   hiring: "Кадровые сигналы",
   land: "Земля и торги",
   construction: "Строительство и экспертиза",
+  procurement: "Закупки",
   infrastructure: "Ресурсоснабжающие организации",
   regional: "Региональные и муниципальные данные",
 };
-const groupOrder = ["infrastructure", "land", "construction", "hiring", "regional", "news"];
+const groupOrder = ["infrastructure", "land", "construction", "procurement", "hiring", "regional", "news"];
 
 /** Sources by group in a stable order; unknown groups go last under their own code. */
 export function groupSources(sources: DataSource[]) {
